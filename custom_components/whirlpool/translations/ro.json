@@ -1,0 +1,361 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Acest cont este deja configurat.",
+      "reauth_successful": "Te-ai autentificat din nou."
+    },
+    "error": {
+      "account_locked": "Contul este blocat. Urmează instrucțiunile din aplicația aparatului pentru a-l debloca.",
+      "cannot_connect": "Conectarea la Whirlpool a eșuat. Verifică conexiunea la internet și încearcă din nou.",
+      "invalid_auth": "Verifică numele de utilizator, parola și marca aplicației asociate contului tău.",
+      "no_appliances": "Nu s-a găsit niciun aparat. Verifică în aplicație contul și regiunea.",
+      "unknown": "A apărut o eroare neașteptată. Verifică jurnalele Home Assistant."
+    },
+    "step": {
+      "reauth_confirm": {
+        "data": {
+          "brand": "Marcă",
+          "password": "Parolă"
+        },
+        "data_description": {
+          "brand": "Alege marca aplicației pe care o folosești pentru a controla aparatul.",
+          "password": "Introdu parola pe care o folosești în aplicația aparatului."
+        },
+        "title": "Autentifică-te din nou în {name}"
+      },
+      "user": {
+        "data": {
+          "brand": "Marcă",
+          "password": "Parolă",
+          "region": "Regiune",
+          "username": "Nume de utilizator sau e-mail"
+        },
+        "data_description": {
+          "brand": "Alege marca aplicației pe care o folosești pentru a controla aparatul.",
+          "password": "Introdu parola pe care o folosești în aplicația aparatului.",
+          "region": "Alege regiunea în care ți-ai înregistrat contul.",
+          "username": "Folosește același cont ca în aplicația aparatului."
+        },
+        "title": "Configurează Whirlpool Native"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connection": {
+        "name": "Conexiune"
+      }
+    },
+    "button": {
+      "oven_stop": {
+        "name": "Oprește"
+      },
+      "oven_stop_lower": {
+        "name": "Oprește cuptorul inferior"
+      },
+      "oven_stop_upper": {
+        "name": "Oprește cuptorul superior"
+      }
+    },
+    "light": {
+      "oven_light": {
+        "name": "Iluminare"
+      },
+      "oven_light_lower": {
+        "name": "Iluminare pentru cuptorul inferior"
+      },
+      "oven_light_upper": {
+        "name": "Iluminare pentru cuptorul superior"
+      }
+    },
+    "number": {
+      "target_humidity": {
+        "name": "Umiditate dorită"
+      },
+      "oven_target_temperature": {
+        "name": "Temperatură dorită"
+      },
+      "oven_target_temperature_lower": {
+        "name": "Temperatură dorită pentru cuptorul inferior"
+      },
+      "oven_target_temperature_upper": {
+        "name": "Temperatură dorită pentru cuptorul superior"
+      }
+    },
+    "select": {
+      "refrigerator_temperature_level": {
+        "name": "Nivel de temperatură"
+      },
+      "oven_cook_mode": {
+        "name": "Mod de gătire",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_cook_mode_lower": {
+        "name": "Mod de gătire pentru cuptorul inferior",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_cook_mode_upper": {
+        "name": "Mod de gătire pentru cuptorul superior",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      }
+    },
+    "sensor": {
+      "current_temperature": {
+        "name": "Temperatură curentă"
+      },
+      "current_humidity": {
+        "name": "Umiditate curentă"
+      },
+      "last_communication": {
+        "name": "Ultima comunicare reușită"
+      },
+      "dryer_state": {
+        "name": "Stare",
+        "state": {
+          "complete": "Program terminat",
+          "customer_focus_mode": "Mod pentru clienți",
+          "cycle_filling": "Alimentare cu apă",
+          "cycle_rinsing": "Clătire",
+          "cycle_sensing": "Detectare încărcătură",
+          "cycle_soaking": "Înmuiere",
+          "cycle_spinning": "Centrifugare",
+          "cycle_washing": "Spălare",
+          "delay_countdown": "În așteptarea pornirii programate",
+          "delay_paused": "Pornire programată suspendată",
+          "demo_mode": "Mod demonstrativ",
+          "exception": "Eroare",
+          "factory_diagnostic_mode": "Diagnosticare din fabrică",
+          "hard_stop_or_error": "Oprire forțată sau eroare",
+          "life_test": "Test de durabilitate",
+          "pause": "Pauză",
+          "power_failure": "Întrerupere de curent",
+          "running_maincycle": "Ciclu principal",
+          "running_postcycle": "Etapă finală",
+          "service_diagnostic_mode": "Diagnosticare pentru service",
+          "setting": "Configurare",
+          "smart_delay": "Pornire amânată inteligentă",
+          "smart_grid_pause": "Pauză la cererea rețelei electrice",
+          "standby": "În așteptare",
+          "system_initialize": "Inițializare",
+          "cancelled": "Program anulat"
+        }
+      },
+      "end_time": {
+        "name": "Ora de încheiere"
+      },
+      "washer_state": {
+        "name": "Stare",
+        "state": {
+          "complete": "Program terminat",
+          "customer_focus_mode": "Mod pentru clienți",
+          "cycle_filling": "Alimentare cu apă",
+          "cycle_rinsing": "Clătire",
+          "cycle_sensing": "Detectare încărcătură",
+          "cycle_soaking": "Înmuiere",
+          "cycle_spinning": "Centrifugare",
+          "cycle_washing": "Spălare",
+          "delay_countdown": "În așteptarea pornirii programate",
+          "delay_paused": "Pornire programată suspendată",
+          "demo_mode": "Mod demonstrativ",
+          "exception": "Eroare",
+          "factory_diagnostic_mode": "Diagnosticare din fabrică",
+          "hard_stop_or_error": "Oprire forțată sau eroare",
+          "life_test": "Test de durabilitate",
+          "pause": "Pauză",
+          "power_failure": "Întrerupere de curent",
+          "running_maincycle": "Ciclu principal",
+          "running_postcycle": "Etapă finală",
+          "service_diagnostic_mode": "Diagnosticare pentru service",
+          "setting": "Configurare",
+          "smart_delay": "Pornire amânată inteligentă",
+          "smart_grid_pause": "Pauză la cererea rețelei electrice",
+          "standby": "În așteptare",
+          "system_initialize": "Inițializare"
+        }
+      },
+      "whirlpool_tank": {
+        "name": "Nivel detergent",
+        "state": {
+          "25": "25%",
+          "50": "50%",
+          "100": "100%",
+          "active": "Activ",
+          "empty": "Gol",
+          "unknown": "Necunoscut"
+        }
+      },
+      "oven_cook_mode": {
+        "name": "Mod de gătire",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_target_temperature": {
+        "name": "Temperatură dorită"
+      },
+      "oven_current_temperature": {
+        "name": "Temperatură curentă"
+      },
+      "oven_state": {
+        "name": "Stare",
+        "state": {
+          "cooking": "Gătire",
+          "preheating": "Preîncălzire",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_cook_mode_lower": {
+        "name": "Mod de gătire pentru cuptorul inferior",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_target_temperature_lower": {
+        "name": "Temperatură dorită pentru cuptorul inferior"
+      },
+      "oven_current_temperature_lower": {
+        "name": "Temperatură curentă pentru cuptorul inferior"
+      },
+      "oven_state_lower": {
+        "name": "Stare pentru cuptorul inferior",
+        "state": {
+          "cooking": "Gătire",
+          "preheating": "Preîncălzire",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_cook_mode_upper": {
+        "name": "Mod de gătire pentru cuptorul superior",
+        "state": {
+          "air_fry": "Prăjire cu aer cald",
+          "bake": "Coacere",
+          "broil": "Grătar",
+          "convection_bake": "Coacere cu convecție",
+          "convection_broil": "Grătar cu convecție",
+          "convection_roast": "Frigere cu convecție",
+          "keep_warm": "Menținere la cald",
+          "standby": "În așteptare"
+        }
+      },
+      "oven_target_temperature_upper": {
+        "name": "Temperatură dorită pentru cuptorul superior"
+      },
+      "oven_current_temperature_upper": {
+        "name": "Temperatură curentă pentru cuptorul superior"
+      },
+      "oven_state_upper": {
+        "name": "Stare pentru cuptorul superior",
+        "state": {
+          "cooking": "Gătire",
+          "preheating": "Preîncălzire",
+          "standby": "În așteptare"
+        }
+      }
+    },
+    "switch": {
+      "sixth_sense": {
+        "name": "6th Sense"
+      },
+      "turbo": {
+        "name": "Turbo"
+      },
+      "eco": {
+        "name": "Eco"
+      },
+      "quiet": {
+        "name": "Mod silențios"
+      },
+      "display": {
+        "name": "Afișaj"
+      }
+    }
+  },
+  "exceptions": {
+    "account_locked": {
+      "message": "Contul este blocat. Urmează instrucțiunile din aplicația aparatului pentru a-l debloca."
+    },
+    "cannot_connect": {
+      "message": "Conectarea la Whirlpool a eșuat. Verifică conexiunea la internet și încearcă din nou."
+    },
+    "invalid_auth": {
+      "message": "Verifică numele de utilizator, parola și marca aplicației asociate contului tău."
+    },
+    "appliances_fetch_failed": {
+      "message": "Nu s-a putut obține lista aparatelor. Încearcă din nou mai târziu."
+    },
+    "cook_mode_change_while_cooking": {
+      "message": "Oprește programul de gătire în curs înainte să schimbi modul de gătire."
+    },
+    "invalid_value_set": {
+      "message": "Valoarea selectată nu este validă."
+    },
+    "request_failed": {
+      "message": "Cererea către Whirlpool a eșuat. Verifică starea aparatului în aplicație înainte de a încerca din nou."
+    },
+    "unsupported_capability": {
+      "message": "Aparatul nu a confirmat că această funcție este disponibilă."
+    },
+    "not_connected": {
+      "message": "Aparatul este deconectat. Încearcă din nou după reconectare."
+    }
+  },
+  "issues": {
+    "deprecated_oven_cook_mode": {
+      "title": "Senzorul pentru modul de gătire al cuptorului va fi eliminat",
+      "description": "Înlocuiește senzorul `{entity_id}` ({entity_name}) cu selectorul **Mod de gătire**. Astfel poți vedea și modifica modul de gătire.\n\nActualizează referințele din panouri, șabloane, automatizări și scripturi, apoi dezactivează `{entity_id}` pentru a-l elimina."
+    },
+    "deprecated_oven_cook_mode_scripts": {
+      "title": "Senzorul pentru modul de gătire al cuptorului va fi eliminat",
+      "description": "Înlocuiește senzorul `{entity_id}` ({entity_name}) cu selectorul **Mod de gătire**. Astfel poți vedea și modifica modul de gătire.\n\nAceste automatizări sau scripturi încă folosesc senzorul.\n{items}\n\nActualizează referințele din panouri, șabloane, automatizări și scripturi, apoi dezactivează `{entity_id}` pentru a-l elimina."
+    },
+    "deprecated_oven_target_temperature": {
+      "title": "Senzorul pentru temperatura dorită a cuptorului va fi eliminat",
+      "description": "Înlocuiește senzorul `{entity_id}` ({entity_name}) cu entitatea numerică **Temperatură dorită**. Astfel poți vedea și modifica temperatura dorită.\n\nActualizează referințele din panouri, șabloane, automatizări și scripturi, apoi dezactivează `{entity_id}` pentru a-l elimina."
+    },
+    "deprecated_oven_target_temperature_scripts": {
+      "title": "Senzorul pentru temperatura dorită a cuptorului va fi eliminat",
+      "description": "Înlocuiește senzorul `{entity_id}` ({entity_name}) cu entitatea numerică **Temperatură dorită**. Astfel poți vedea și modifica temperatura dorită.\n\nAceste automatizări sau scripturi încă folosesc senzorul.\n{items}\n\nActualizează referințele din panouri, șabloane, automatizări și scripturi, apoi dezactivează `{entity_id}` pentru a-l elimina."
+    }
+  }
+}

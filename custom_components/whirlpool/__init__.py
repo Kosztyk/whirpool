@@ -1,65 +1,123 @@
-"""The Whirlpool Appliances integration."""
+"""Whirlpool Native. Adapted from Home Assistant Core 2026.12.4."""
 
-import logging
+from dataclasses import dataclass
 
 from aiohttp import ClientError
-from whirlpool.appliancesmanager import AppliancesManager
-from whirlpool.auth import AccountLockedError as WhirlpoolAccountLocked, Auth
-from whirlpool.backendselector import BackendSelector
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_REGION, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_BRAND, CONF_BRANDS_MAP, CONF_REGIONS_MAP, DOMAIN
+from whirlpool.auth import AccountLockedError as WhirlpoolAccountLocked
+from whirlpool.auth import Auth
+from whirlpool.backendselector import BackendSelector
 
-_LOGGER = logging.getLogger(__name__)
+from .ac import AirconState
+from .appliances_manager import AppliancesManager
+from .const import (
+    AWS_DEVICES_SEEN,
+    BRANDS_CONF_MAP,
+    CONF_BRAND,
+    DOMAIN,
+    REGIONS_CONF_MAP,
+)
 
-PLATFORMS = [Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CLIMATE,
+    Platform.LIGHT,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 
-type WhirlpoolConfigEntry = ConfigEntry[AppliancesManager]
+
+@dataclass(slots=True)
+class WhirlpoolRuntime:
+    """One manager and one shared state object per AC in this entry."""
+
+    manager: AppliancesManager
+    aircons: list[AirconState]
+
+    async def close(self) -> None:
+        """Release timers and listeners before shutting down the SDK."""
+        for ac in self.aircons:
+            await ac.close()
+        await self.manager.disconnect()
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: WhirlpoolConfigEntry) -> bool:
-    """Set up Whirlpool Sixth Sense from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
+type WhirlpoolConfigEntry = ConfigEntry[WhirlpoolRuntime]
 
+
+async def async_setup_entry(hass: HomeAssistant, entry: WhirlpoolConfigEntry) -> None:
+    """Use the original config entry without migrating credentials or registry IDs."""
     session = async_get_clientsession(hass)
-    region = CONF_REGIONS_MAP[entry.data.get(CONF_REGION, "EU")]
-    brand = CONF_BRANDS_MAP[entry.data.get(CONF_BRAND, "Whirlpool")]
-    backend_selector = BackendSelector(brand, region)
-
-    auth = Auth(
-        backend_selector, entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD], session
-    )
+    region = REGIONS_CONF_MAP[entry.data.get(CONF_REGION, "EU")]
+    brand = BRANDS_CONF_MAP[entry.data.get(CONF_BRAND, "Whirlpool")]
+    selector = BackendSelector(brand, region)
+    auth = Auth(selector, entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD], session)
+    runtime = None
+    ready = False
     try:
-        await auth.do_auth(store=False)
-    except (ClientError, TimeoutError) as ex:
-        raise ConfigEntryNotReady("Cannot connect") from ex
-    except WhirlpoolAccountLocked as ex:
-        raise ConfigEntryAuthFailed(
-            translation_domain=DOMAIN, translation_key="account_locked"
-        ) from ex
+        try:
+            await auth.do_auth(store=False)
+            if not auth.is_access_token_valid() or not auth.get_access_token():
+                raise ConfigEntryAuthFailed(
+                    translation_domain=DOMAIN, translation_key="invalid_auth"
+                )
+            registered_ids = frozenset(
+                identifier
+                for device in dr.async_entries_for_config_entry(
+                    dr.async_get(hass), entry.entry_id
+                )
+                for domain, identifier in device.identifiers
+                if domain == DOMAIN
+            )
+            runtime = WhirlpoolRuntime(
+                AppliancesManager(
+                    selector,
+                    auth,
+                    session,
+                    registered_ids=registered_ids,
+                    aws_previously_used=entry.data.get(AWS_DEVICES_SEEN, False),
+                ),
+                [],
+            )
+            if not await runtime.manager.connect():
+                raise ConfigEntryNotReady(
+                    translation_domain=DOMAIN, translation_key="cannot_connect"
+                )
+        except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as err:
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN, translation_key="cannot_connect"
+            ) from err
+        except WhirlpoolAccountLocked as err:
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="account_locked"
+            ) from err
 
-    if not auth.is_access_token_valid():
-        _LOGGER.error("Authentication failed")
-        raise ConfigEntryAuthFailed("Incorrect Password")
+        for appliance in runtime.manager.aircons:
+            state = AirconState(hass, appliance)
+            runtime.aircons.append(state)
+            state.start()
+        entry.runtime_data = runtime
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        if runtime.manager.has_aws_devices and not entry.data.get(AWS_DEVICES_SEEN):
+            # Some AWS-only devices have no HA entity and therefore no registry ID.
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, AWS_DEVICES_SEEN: True}
+            )
+        ready = True
+    finally:
+        if runtime is not None and not ready:
+            await runtime.close()
 
-    appliances_manager = AppliancesManager(backend_selector, auth, session)
-    if not await appliances_manager.fetch_appliances():
-        _LOGGER.error("Cannot fetch appliances")
-        return False
-    await appliances_manager.connect()
 
-    entry.runtime_data = appliances_manager
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    return True
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: WhirlpoolConfigEntry) -> bool:
-    """Unload a config entry."""
-    await entry.runtime_data.disconnect()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+async def async_unload_entry(hass: HomeAssistant, entry: WhirlpoolConfigEntry) -> None:
+    """Keep the live connection if a platform refuses to unload."""
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    await entry.runtime_data.close()

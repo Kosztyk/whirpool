@@ -1,56 +1,71 @@
-"""Diagnostics support for Whirlpool."""
-
-from __future__ import annotations
+# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.0.
+"""Whirlpool Native diagnostics. Export a small allowlist only."""
 
 from typing import Any
 
-from whirlpool.appliance import Appliance
-
-from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.const import CONF_REGION
 from homeassistant.core import HomeAssistant
 
+from whirlpool.httpapi.appliancesmanager import KEEPALIVE_INTERVAL_SECONDS
+
 from . import WhirlpoolConfigEntry
-
-TO_REDACT = {
-    "SERIAL_NUMBER",
-    "macaddress",
-    "username",
-    "password",
-    "token",
-    "unique_id",
-    "SAID",
-}
+from .ac import CONTROL_KEYS, STALE_SECONDS, AirconState
+from .const import CONF_BRAND
 
 
-async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant,
-    config_entry: WhirlpoolConfigEntry,
-) -> dict[str, Any]:
-    """Return diagnostics for a config entry."""
-
-    def get_appliance_diagnostics(appliance: Appliance) -> dict[str, Any]:
-        return {
-            "data_model": appliance.appliance_info.data_model,
-            "category": appliance.appliance_info.category,
-            "model_number": appliance.appliance_info.model_number,
-        }
-
-    appliances_manager = config_entry.runtime_data
-    diagnostics_data = {
-        "washer_dryers": {
-            wd.name: get_appliance_diagnostics(wd)
-            for wd in appliances_manager.washer_dryers
-        },
-        "aircons": {
-            ac.name: get_appliance_diagnostics(ac) for ac in appliances_manager.aircons
-        },
-        "ovens": {
-            oven.name: get_appliance_diagnostics(oven)
-            for oven in appliances_manager.ovens
+def _ac_info(state: AirconState) -> dict[str, Any]:
+    raw = state.appliance.get_raw_data()
+    attrs = raw.get("attributes") if isinstance(raw, dict) else None
+    attrs = attrs if isinstance(attrs, dict) else {}
+    return {
+        "model_number": state.appliance.appliance_info.model_number,
+        "online_reported": state.online,
+        "connected": state.connected,
+        "stale": state.stale,
+        "last_communication_utc": (
+            state.last_communication.isoformat() if state.last_communication else None
+        ),
+        "failed_commands_since_setup": state.failed_commands,
+        "humidity_range_and_step": state.humidity_range,
+        "controls": {
+            name: "available"
+            if name in state.controls
+            else "invalid_or_read_only"
+            if key in attrs
+            else "missing"
+            for name, key in CONTROL_KEYS.items()
         },
     }
 
+
+async def async_get_config_entry_diagnostics(
+    hass: HomeAssistant, config_entry: WhirlpoolConfigEntry
+) -> dict[str, Any]:
+    """Omit account details, device identifiers, names, credentials and raw payloads."""
+    runtime = config_entry.runtime_data
+    manager = runtime.manager
     return {
-        "config_entry": async_redact_data(config_entry.as_dict(), TO_REDACT),
-        "appliances": async_redact_data(diagnostics_data, TO_REDACT),
+        "region": config_entry.data.get(CONF_REGION, "EU"),
+        "brand": config_entry.data.get(CONF_BRAND, "Whirlpool"),
+        "discovery": manager.discovery_diagnostics,
+        "keepalive_seconds": KEEPALIVE_INTERVAL_SECONDS,
+        "stale_after_seconds": STALE_SECONDS,
+        "aircons": [_ac_info(state) for state in runtime.aircons],
+        "other_appliances": {
+            group: [
+                {
+                    "model_number": item.appliance_info.model_number,
+                    "category": item.appliance_info.category,
+                }
+                for item in getattr(manager, group)
+            ]
+            for group in (
+                "washers",
+                "dryers",
+                "ovens",
+                "microwaves",
+                "refrigerators",
+                "unsupported_appliances",
+            )
+        },
     }

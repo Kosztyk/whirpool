@@ -1,14 +1,12 @@
+# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.0.
 """Platform for climate integration."""
 
-from __future__ import annotations
-
-import logging
-from typing import Any
-
-from whirlpool.aircon import Aircon, FanSpeed as AirconFanSpeed, Mode as AirconMode
+from typing import Any, override
 
 from homeassistant.components.climate import (
-    ENTITY_ID_FORMAT,
+    ATTR_HVAC_MODE,
+    DEFAULT_MAX_HUMIDITY,
+    DEFAULT_MIN_HUMIDITY,
     FAN_AUTO,
     FAN_HIGH,
     FAN_LOW,
@@ -22,15 +20,17 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity import generate_entity_id
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from whirlpool.aircon import FanSpeed as AirconFanSpeed
+from whirlpool.aircon import Mode as AirconMode
+
 from . import WhirlpoolConfigEntry
+from .ac_entity import AirconEntity
 from .const import DOMAIN
 
-_LOGGER = logging.getLogger(__name__)
-
+PARALLEL_UPDATES = 1
 
 AIRCON_MODE_MAP = {
     AirconMode.Cool: HVACMode.COOL,
@@ -50,13 +50,6 @@ AIRCON_FANSPEED_MAP = {
 
 FAN_MODE_TO_AIRCON_FANSPEED = {v: k for k, v in AIRCON_FANSPEED_MAP.items()}
 
-SUPPORTED_FAN_MODES = [FAN_AUTO, FAN_HIGH, FAN_MEDIUM, FAN_LOW, FAN_OFF]
-SUPPORTED_HVAC_MODES = [
-    HVACMode.COOL,
-    HVACMode.HEAT,
-    HVACMode.FAN_ONLY,
-    HVACMode.OFF,
-]
 SUPPORTED_MAX_TEMP = 30
 SUPPORTED_MIN_TEMP = 16
 SUPPORTED_SWING_MODES = [SWING_HORIZONTAL, SWING_OFF]
@@ -69,22 +62,20 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up entry."""
-    appliances_manager = config_entry.runtime_data
-    aircons = [AirConEntity(hass, aircon) for aircon in appliances_manager.aircons]
-    async_add_entities(aircons, True)
+    async_add_entities(
+        AirConEntity(state) for state in config_entry.runtime_data.aircons
+    )
 
 
-class AirConEntity(ClimateEntity):
+class AirConEntity(AirconEntity, ClimateEntity):
     """Representation of an air conditioner."""
 
-    _attr_fan_modes = SUPPORTED_FAN_MODES
-    _attr_has_entity_name = True
     _attr_name = None
-    _attr_hvac_modes = SUPPORTED_HVAC_MODES
+    _attr_fan_modes = [*FAN_MODE_TO_AIRCON_FANSPEED.keys()]
+
     _attr_max_temp = SUPPORTED_MAX_TEMP
     _attr_min_temp = SUPPORTED_MIN_TEMP
-    _attr_should_poll = False
-    _attr_supported_features = (
+    _base_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.FAN_MODE
         | ClimateEntityFeature.SWING_MODE
@@ -93,109 +84,137 @@ class AirConEntity(ClimateEntity):
     )
     _attr_swing_modes = SUPPORTED_SWING_MODES
     _attr_target_temperature_step = SUPPORTED_TARGET_TEMPERATURE_STEP
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
-
-    def __init__(self, hass: HomeAssistant, aircon: Aircon) -> None:
-        """Initialize the entity."""
-        self._aircon = aircon
-        self.entity_id = generate_entity_id(ENTITY_ID_FORMAT, aircon.said, hass=hass)
-        self._attr_unique_id = aircon.said
-
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, aircon.said)},
-            name=aircon.name if aircon.name is not None else aircon.said,
-            manufacturer="Whirlpool",
-            model="Sixth Sense",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Register updates callback."""
-        self._aircon.register_attr_callback(self.async_write_ha_state)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister updates callback."""
-        self._aircon.unregister_attr_callback(self.async_write_ha_state)
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     @property
-    def available(self) -> bool:
-        """Return True if entity is available."""
-        return self._aircon.get_online()
+    def supported_features(self) -> ClimateEntityFeature:
+        if self.ac.humidity_range:
+            return self._base_features | ClimateEntityFeature.TARGET_HUMIDITY
+        return self._base_features
 
     @property
-    def current_temperature(self) -> float:
-        """Return the current temperature."""
-        return self._aircon.get_current_temp()
+    def hvac_modes(self) -> list[HVACMode]:
+        modes = [HVACMode.OFF, *HVAC_MODE_TO_AIRCON_MODE]
+        if "sixth_sense" in self.ac.controls:
+            modes.append(HVACMode.AUTO)
+        return modes
 
     @property
-    def target_temperature(self) -> float:
-        """Return the temperature we try to reach."""
-        return self._aircon.get_temp()
+    @override
+    def native_current_temperature(self) -> float | None:
+        return self.ac.read(self.ac.appliance.get_current_temp)
+
+    @property
+    @override
+    def native_target_temperature(self) -> float | None:
+        return self.ac.read(self.ac.appliance.get_temp)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperature."""
-        await self._aircon.set_temp(kwargs.get(ATTR_TEMPERATURE))
+        await self._set_mode_and_temperature(
+            kwargs.get(ATTR_HVAC_MODE), kwargs[ATTR_TEMPERATURE]
+        )
 
     @property
-    def current_humidity(self) -> int:
-        """Return the current humidity."""
-        return self._aircon.get_current_humidity()
+    def current_humidity(self) -> int | None:
+        return self.ac.humidity
 
     @property
-    def target_humidity(self) -> int:
-        """Return the humidity we try to reach."""
-        return self._aircon.get_humidity()
+    def target_humidity(self) -> int | None:
+        return self.ac.target_humidity
+
+    @property
+    def min_humidity(self) -> int:
+        return (
+            self.ac.humidity_range[0]
+            if self.ac.humidity_range
+            else DEFAULT_MIN_HUMIDITY
+        )
+
+    @property
+    def max_humidity(self) -> int:
+        return (
+            self.ac.humidity_range[1]
+            if self.ac.humidity_range
+            else DEFAULT_MAX_HUMIDITY
+        )
+
+    @property
+    def target_humidity_step(self) -> int | None:
+        return self.ac.humidity_range[2] if self.ac.humidity_range else None
 
     async def async_set_humidity(self, humidity: int) -> None:
-        """Set new target humidity."""
-        await self._aircon.set_humidity(humidity)
+        await self.ac.set_humidity(humidity)
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        """Return current operation ie. heat, cool, fan."""
-        if not self._aircon.get_power_on():
+        power = self.ac.read(self.ac.appliance.get_power_on)
+        if power is None:
+            return None
+        if not power:
             return HVACMode.OFF
-
-        mode: AirconMode = self._aircon.get_mode()
-        return AIRCON_MODE_MAP.get(mode)
+        if self.ac.switch_state("sixth_sense"):
+            return HVACMode.AUTO
+        return AIRCON_MODE_MAP.get(self.ac.read(self.ac.appliance.get_mode))
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set HVAC mode."""
-        if hvac_mode == HVACMode.OFF:
-            await self._aircon.set_power_on(False)
-            return
+        await self._set_mode_and_temperature(hvac_mode, None)
 
-        if not (mode := HVAC_MODE_TO_AIRCON_MODE.get(hvac_mode)):
-            raise ValueError(f"Invalid hvac mode {hvac_mode}")
+    async def _set_mode_and_temperature(
+        self, hvac_mode: HVACMode | None, temperature: float | None
+    ) -> None:
+        """Serialize a combined HA request and stop on the first rejected step."""
+        if hvac_mode is not None and hvac_mode not in self.hvac_modes:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="unsupported_capability"
+            )
+        auto = hvac_mode == HVACMode.AUTO
+        appliance = self.ac.appliance
 
-        await self._aircon.set_mode(mode)
-        if not self._aircon.get_power_on():
-            await self._aircon.set_power_on(True)
+        async def change() -> bool:
+            if hvac_mode == HVACMode.OFF:
+                if not await appliance.set_power_on(False):
+                    return False
+            elif hvac_mode is not None:
+                mode = (
+                    AirconMode.SixthSense
+                    if auto
+                    else HVAC_MODE_TO_AIRCON_MODE[hvac_mode]
+                )
+                if not await appliance.set_mode(mode):
+                    return False
+            if temperature is not None and not await appliance.set_temp(temperature):
+                return False
+            if hvac_mode not in (None, HVACMode.OFF) and not appliance.get_power_on():
+                return await appliance.set_power_on(True)
+            return True
+
+        await self.ac.command(change, feature="sixth_sense" if auto else None)
 
     @property
     def fan_mode(self) -> str:
-        """Return the fan setting."""
-        fanspeed = self._aircon.get_fanspeed()
-        return AIRCON_FANSPEED_MAP.get(fanspeed, FAN_OFF)
+        return AIRCON_FANSPEED_MAP.get(
+            self.ac.read(self.ac.appliance.get_fanspeed), FAN_OFF
+        )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        """Set fan mode."""
-        if not (fanspeed := FAN_MODE_TO_AIRCON_FANSPEED.get(fan_mode)):
-            raise ValueError(f"Invalid fan mode {fan_mode}")
-        await self._aircon.set_fanspeed(fanspeed)
+        speed = FAN_MODE_TO_AIRCON_FANSPEED[fan_mode]
+        await self.ac.command(lambda: self.ac.appliance.set_fanspeed(speed))
 
     @property
     def swing_mode(self) -> str:
-        """Return the swing setting."""
-        return SWING_HORIZONTAL if self._aircon.get_h_louver_swing() else SWING_OFF
+        return (
+            SWING_HORIZONTAL
+            if self.ac.read(self.ac.appliance.get_h_louver_swing)
+            else SWING_OFF
+        )
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        """Set new target temperature."""
-        await self._aircon.set_h_louver_swing(swing_mode == SWING_HORIZONTAL)
+        await self.ac.command(
+            lambda: self.ac.appliance.set_h_louver_swing(swing_mode == SWING_HORIZONTAL)
+        )
 
     async def async_turn_on(self) -> None:
-        """Turn device on."""
-        await self._aircon.set_power_on(True)
+        await self.ac.command(lambda: self.ac.appliance.set_power_on(True))
 
     async def async_turn_off(self) -> None:
-        """Turn device off."""
-        await self._aircon.set_power_on(False)
+        await self.ac.command(lambda: self.ac.appliance.set_power_on(False))

@@ -1,12 +1,30 @@
 {
   "domain": "whirlpool",
-  "name": "Whirlpool Appliances",
-  "version": "1.0.0",
-  "codeowners": ["@abmantis", "@mkmer"],
+  "name": "Whirlpool Native",
+  "categories": [
+    "appliances_cleaning.laundry",
+    "appliances_cleaning.cooking",
+    "climate.heat_pumps_air_conditioning"
+  ],
+  "codeowners": ["@Kosztyk"],
   "config_flow": true,
-  "documentation": "https://www.home-assistant.io/integrations/whirlpool",
+  "connectivity": [
+    "cloud"
+  ],
+  "dhcp": [
+    {
+      "macaddress": "88E712*"
+    }
+  ],
+  "documentation": "https://github.com/Kosztyk/whirpool#readme",
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "loggers": ["whirlpool"],
-  "requirements": ["whirlpool-sixth-sense==0.19.1"]
+  "issue_tracker": "https://github.com/Kosztyk/whirpool/issues",
+  "loggers": [
+    "whirlpool.httpapi.appliancesmanager"
+  ],
+  "requirements": [
+    "whirlpool-sixth-sense==2.2.0"
+  ],
+  "version": "1.1.1"
 }

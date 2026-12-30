@@ -1,15 +1,11 @@
-"""Platform for Whirlpool sensors (washer/dryer and now aircon)."""
+# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.0.
+"""Whirlpool Native measurements, diagnostics and Core appliance sensors."""
 
-from __future__ import annotations
-
-import logging
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
-
-from whirlpool.aircon import Aircon
-from whirlpool.washerdryer import MachineState, WasherDryer
+from typing import override
 
 from homeassistant.components.sensor import (
     RestoreSensor,
@@ -18,96 +14,178 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfTemperature, PERCENTAGE
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.const import PERCENTAGE, EntityCategory, Platform, UnitOfTemperature
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.util.dt import utcnow
 
+from whirlpool.appliance import Appliance
+from whirlpool.dryer import Dryer
+from whirlpool.dryer import MachineState as DryerMachineState
+from whirlpool.oven import Cavity as OvenCavity
+from whirlpool.oven import CavityState as OvenCavityState
+from whirlpool.oven import (
+    CookMode,
+    Oven,
+)
+from whirlpool.washer import MachineState as WasherMachineState
+from whirlpool.washer import Washer
+
 from . import WhirlpoolConfigEntry
-from .const import DOMAIN
+from .ac_entity import AirconEntity
+from .entity import WhirlpoolEntity, WhirlpoolOvenEntity
+from .util import deprecate_entity
 
-_LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 1
+SCAN_INTERVAL = timedelta(minutes=5)
 
-
-# -----------------------------------------------------------------------------------
-# Washer/Dryer Sensors (unchanged from official code, except reorganized for clarity)
-# -----------------------------------------------------------------------------------
-
-TANK_FILL = {
-    "0": "unknown",
-    "1": "empty",
-    "2": "25",
-    "3": "50",
-    "4": "100",
-    "5": "active",
+WASHER_TANK_FILL = {
+    0: None,
+    1: "empty",
+    2: "25",
+    3: "50",
+    4: "100",
+    5: "active",
 }
 
-MACHINE_STATE = {
-    MachineState.Standby: "standby",
-    MachineState.Setting: "setting",
-    MachineState.DelayCountdownMode: "delay_countdown",
-    MachineState.DelayPause: "delay_paused",
-    MachineState.SmartDelay: "smart_delay",
-    MachineState.SmartGridPause: "smart_grid_pause",
-    MachineState.Pause: "pause",
-    MachineState.RunningMainCycle: "running_maincycle",
-    MachineState.RunningPostCycle: "running_postcycle",
-    MachineState.Exceptions: "exception",
-    MachineState.Complete: "complete",
-    MachineState.PowerFailure: "power_failure",
-    MachineState.ServiceDiagnostic: "service_diagnostic_mode",
-    MachineState.FactoryDiagnostic: "factory_diagnostic_mode",
-    MachineState.LifeTest: "life_test",
-    MachineState.CustomerFocusMode: "customer_focus_mode",
-    MachineState.DemoMode: "demo_mode",
-    MachineState.HardStopOrError: "hard_stop_or_error",
-    MachineState.SystemInit: "system_initialize",
+WASHER_MACHINE_STATE = {
+    WasherMachineState.Standby: "standby",
+    WasherMachineState.Setting: "setting",
+    WasherMachineState.DelayCountdownMode: "delay_countdown",
+    WasherMachineState.DelayPause: "delay_paused",
+    WasherMachineState.SmartDelay: "smart_delay",
+    WasherMachineState.SmartGridPause: "smart_grid_pause",
+    WasherMachineState.Pause: "pause",
+    WasherMachineState.RunningMainCycle: "running_maincycle",
+    WasherMachineState.RunningPostCycle: "running_postcycle",
+    WasherMachineState.Exceptions: "exception",
+    WasherMachineState.Complete: "complete",
+    WasherMachineState.PowerFailure: "power_failure",
+    WasherMachineState.ServiceDiagnostic: "service_diagnostic_mode",
+    WasherMachineState.FactoryDiagnostic: "factory_diagnostic_mode",
+    WasherMachineState.LifeTest: "life_test",
+    WasherMachineState.CustomerFocusMode: "customer_focus_mode",
+    WasherMachineState.DemoMode: "demo_mode",
+    WasherMachineState.HardStopOrError: "hard_stop_or_error",
+    WasherMachineState.SystemInit: "system_initialize",
 }
 
-def washer_state(washer: WasherDryer) -> str | None:
-    """Determine correct states for a washer/dryer."""
-    DOOR_OPEN = "door_open"
+DRYER_MACHINE_STATE = {
+    DryerMachineState.Standby: "standby",
+    DryerMachineState.Setting: "setting",
+    DryerMachineState.DelayCountdownMode: "delay_countdown",
+    DryerMachineState.DelayPause: "delay_paused",
+    DryerMachineState.SmartDelay: "smart_delay",
+    DryerMachineState.SmartGridPause: "smart_grid_pause",
+    DryerMachineState.Pause: "pause",
+    DryerMachineState.RunningMainCycle: "running_maincycle",
+    DryerMachineState.RunningPostCycle: "running_postcycle",
+    DryerMachineState.Exceptions: "exception",
+    DryerMachineState.Complete: "complete",
+    DryerMachineState.PowerFailure: "power_failure",
+    DryerMachineState.ServiceDiagnostic: "service_diagnostic_mode",
+    DryerMachineState.FactoryDiagnostic: "factory_diagnostic_mode",
+    DryerMachineState.LifeTest: "life_test",
+    DryerMachineState.CustomerFocusMode: "customer_focus_mode",
+    DryerMachineState.DemoMode: "demo_mode",
+    DryerMachineState.HardStopOrError: "hard_stop_or_error",
+    DryerMachineState.SystemInit: "system_initialize",
+    DryerMachineState.Cancelled: "cancelled",
+}
 
-    if washer.get_attribute("Cavity_OpStatusDoorOpen") == "1":
-        return DOOR_OPEN
+STATE_CYCLE_FILLING = "cycle_filling"
+STATE_CYCLE_RINSING = "cycle_rinsing"
+STATE_CYCLE_SENSING = "cycle_sensing"
+STATE_CYCLE_SOAKING = "cycle_soaking"
+STATE_CYCLE_SPINNING = "cycle_spinning"
+STATE_CYCLE_WASHING = "cycle_washing"
 
-    machine_state = washer.get_machine_state()
+OVEN_CAVITY_STATE = {
+    OvenCavityState.Standby: "standby",
+    OvenCavityState.Preheating: "preheating",
+    OvenCavityState.Cooking: "cooking",
+}
 
-    CYCLE_FUNC = [
-        (WasherDryer.get_cycle_status_filling, "cycle_filling"),
-        (WasherDryer.get_cycle_status_rinsing, "cycle_rinsing"),
-        (WasherDryer.get_cycle_status_sensing, "cycle_sensing"),
-        (WasherDryer.get_cycle_status_soaking, "cycle_soaking"),
-        (WasherDryer.get_cycle_status_spinning, "cycle_spinning"),
-        (WasherDryer.get_cycle_status_washing, "cycle_washing"),
-    ]
+OVEN_COOK_MODE = {
+    CookMode.Standby: "standby",
+    CookMode.Bake: "bake",
+    CookMode.ConvectBake: "convection_bake",
+    CookMode.Broil: "broil",
+    CookMode.ConvectBroil: "convection_broil",
+    CookMode.ConvectRoast: "convection_roast",
+    CookMode.KeepWarm: "keep_warm",
+    CookMode.AirFry: "air_fry",
+}
 
-    if machine_state == MachineState.RunningMainCycle:
-        for func, cycle_name in CYCLE_FUNC:
-            if func(washer):
-                return cycle_name
 
-    return MACHINE_STATE.get(machine_state)
+def washer_state(washer: Washer) -> str | None:
+    """Determine correct states for a washer."""
+
+    if (machine_state := washer.get_machine_state()) is None:
+        return None
+
+    if machine_state is WasherMachineState.RunningMainCycle:
+        if washer.get_cycle_status_filling():
+            return STATE_CYCLE_FILLING
+        if washer.get_cycle_status_rinsing():
+            return STATE_CYCLE_RINSING
+        if washer.get_cycle_status_sensing():
+            return STATE_CYCLE_SENSING
+        if washer.get_cycle_status_soaking():
+            return STATE_CYCLE_SOAKING
+        if washer.get_cycle_status_spinning():
+            return STATE_CYCLE_SPINNING
+        if washer.get_cycle_status_washing():
+            return STATE_CYCLE_WASHING
+
+    return WASHER_MACHINE_STATE.get(machine_state)
+
+
+def dryer_state(dryer: Dryer) -> str | None:
+    """Determine correct states for a dryer."""
+
+    if (machine_state := dryer.get_machine_state()) is None:
+        return None
+
+    if machine_state is DryerMachineState.RunningMainCycle:
+        if dryer.get_cycle_status_sensing():
+            return STATE_CYCLE_SENSING
+
+    return DRYER_MACHINE_STATE.get(machine_state)
 
 
 @dataclass(frozen=True, kw_only=True)
-class WhirlpoolSensorEntityDescription(SensorEntityDescription):
-    """Describes Whirlpool Washer/Dryer sensor entity."""
-    value_fn: Callable
+class WhirlpoolSensorEntityDescription[_ApplianceT: Washer | Dryer](
+    SensorEntityDescription
+):
+    """Describes a Whirlpool sensor entity."""
+
+    value_fn: Callable[[_ApplianceT], str | None]
 
 
-SENSORS: tuple[WhirlpoolSensorEntityDescription, ...] = (
+WASHER_STATE_OPTIONS = [
+    *WASHER_MACHINE_STATE.values(),
+    STATE_CYCLE_FILLING,
+    STATE_CYCLE_RINSING,
+    STATE_CYCLE_SENSING,
+    STATE_CYCLE_SOAKING,
+    STATE_CYCLE_SPINNING,
+    STATE_CYCLE_WASHING,
+]
+
+DRYER_STATE_OPTIONS = [
+    *DRYER_MACHINE_STATE.values(),
+    STATE_CYCLE_SENSING,
+]
+
+WASHER_SENSORS: tuple[WhirlpoolSensorEntityDescription[Washer], ...] = (
     WhirlpoolSensorEntityDescription(
         key="state",
-        translation_key="whirlpool_machine",
+        translation_key="washer_state",
         device_class=SensorDeviceClass.ENUM,
-        options=(
-            list(MACHINE_STATE.values())
-            + ["cycle_filling", "cycle_rinsing", "cycle_sensing", "cycle_soaking",
-               "cycle_spinning", "cycle_washing", "door_open"]
-        ),
+        options=WASHER_STATE_OPTIONS,
         value_fn=washer_state,
     ),
     WhirlpoolSensorEntityDescription(
@@ -115,213 +193,111 @@ SENSORS: tuple[WhirlpoolSensorEntityDescription, ...] = (
         translation_key="whirlpool_tank",
         entity_registry_enabled_default=False,
         device_class=SensorDeviceClass.ENUM,
-        options=list(TANK_FILL.values()),
-        value_fn=lambda wd: TANK_FILL.get(
-            wd.get_attribute("WashCavity_OpStatusBulkDispense1Level")
+        options=[value for value in WASHER_TANK_FILL.values() if value],
+        value_fn=lambda washer: (
+            WASHER_TANK_FILL.get(level)
+            if (level := washer.get_dispense_1_level()) is not None
+            else None
         ),
     ),
 )
 
-# Washer/dryer time sensor
-SENSOR_TIMER: tuple[SensorEntityDescription] = (
+DRYER_SENSORS: tuple[WhirlpoolSensorEntityDescription[Dryer], ...] = (
+    WhirlpoolSensorEntityDescription(
+        key="state",
+        translation_key="dryer_state",
+        device_class=SensorDeviceClass.ENUM,
+        options=DRYER_STATE_OPTIONS,
+        value_fn=dryer_state,
+    ),
+)
+
+WASHER_DRYER_TIME_SENSORS: tuple[SensorEntityDescription] = (
     SensorEntityDescription(
         key="timeremaining",
         translation_key="end_time",
         device_class=SensorDeviceClass.TIMESTAMP,
+        icon="mdi:progress-clock",
     ),
 )
 
 
-class WasherDryerClass(SensorEntity):
-    """A sensor entity for Whirlpool washers/dryers."""
+@dataclass(frozen=True, kw_only=True)
+class WhirlpoolOvenCavitySensorEntityDescription(SensorEntityDescription):
+    """Describes a Whirlpool oven cavity sensor entity."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-
-    def __init__(
-        self,
-        washer_dryer: WasherDryer,
-        description: WhirlpoolSensorEntityDescription
-    ) -> None:
-        """Initialize the washer sensor."""
-        self._wd: WasherDryer = washer_dryer
-        self.entity_description = description
-
-        # Icon
-        if washer_dryer.name == "dryer":
-            self._attr_icon = "mdi:tumble-dryer"
-        else:
-            self._attr_icon = "mdi:washing-machine"
-
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, washer_dryer.said)},
-            name=washer_dryer.name.capitalize(),
-            manufacturer="Whirlpool",
-        )
-        self._attr_unique_id = f"{washer_dryer.said}-{description.key}"
-
-    async def async_added_to_hass(self) -> None:
-        """Register updates callback."""
-        self._wd.register_attr_callback(self.async_write_ha_state)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister updates callback."""
-        self._wd.unregister_attr_callback(self.async_write_ha_state)
-
-    @property
-    def available(self) -> bool:
-        """Return True if online."""
-        return self._wd.get_online()
-
-    @property
-    def native_value(self) -> StateType | str:
-        """Return the sensor value."""
-        return self.entity_description.value_fn(self._wd)
+    value_fn: Callable[[Oven, OvenCavity], str | int | float | None]
 
 
-class WasherDryerTimeClass(RestoreSensor):
-    """A timestamp sensor for Whirlpool washers/dryers (cycle end time)."""
-
-    _attr_should_poll = True
-    _attr_has_entity_name = True
-
-    def __init__(self, washer_dryer: WasherDryer, description: SensorEntityDescription) -> None:
-        """Initialize the washer time sensor."""
-        self._wd: WasherDryer = washer_dryer
-        self.entity_description = description
-        self._running: bool | None = None
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, washer_dryer.said)},
-            name=washer_dryer.name.capitalize(),
-            manufacturer="Whirlpool",
-        )
-        self._attr_unique_id = f"{washer_dryer.said}-{description.key}"
-
-        if washer_dryer.name == "dryer":
-            self._attr_icon = "mdi:tumble-dryer"
-        else:
-            self._attr_icon = "mdi:washing-machine"
-
-    async def async_added_to_hass(self) -> None:
-        """Restore sensor data and register callback."""
-        if restored_data := await self.async_get_last_sensor_data():
-            self._attr_native_value = restored_data.native_value
-        await super().async_added_to_hass()
-        self._wd.register_attr_callback(self.update_from_latest_data)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister callback."""
-        self._wd.unregister_attr_callback(self.update_from_latest_data)
-
-    @property
-    def available(self) -> bool:
-        """Return True if online."""
-        return self._wd.get_online()
-
-    async def async_update(self) -> None:
-        """Fetch updated data from the appliance."""
-        await self._wd.fetch_data()
-
-    @callback
-    def update_from_latest_data(self) -> None:
-        """Calculate the time stamp for completion."""
-        machine_state = self._wd.get_machine_state()
-        now = utcnow()
-
-        if (
-            machine_state.value in {MachineState.Complete.value, MachineState.Standby.value}
-            and self._running
-        ):
-            # Just finished a cycle, store now as end time
-            self._running = False
-            self._attr_native_value = now
-            self._async_write_ha_state()
-
-        if machine_state is MachineState.RunningMainCycle:
-            self._running = True
-            remaining_seconds = int(self._wd.get_attribute("Cavity_TimeStatusEstTimeRemaining"))
-            new_timestamp = now + timedelta(seconds=remaining_seconds)
-
-            # Only update if the new timestamp differs by more than 1 minute
-            if self._attr_native_value is None or (
-                isinstance(self._attr_native_value, datetime)
-                and abs(new_timestamp - self._attr_native_value) > timedelta(seconds=60)
-            ):
-                self._attr_native_value = new_timestamp
-                self._async_write_ha_state()
-
-
-# -----------------------------------------------------------------------------------
-# NEW: AirCon Sensors for Current Temperature & Current Humidity
-# -----------------------------------------------------------------------------------
-
-@dataclass
-class WhirlpoolAirconSensorEntityDescription(SensorEntityDescription):
-    """Describes Whirlpool Aircon sensor entity (temp/humidity)."""
-
-
-AIRCON_SENSORS: tuple[WhirlpoolAirconSensorEntityDescription, ...] = (
-    WhirlpoolAirconSensorEntityDescription(
-        key="current_temperature",
-        name="Current Temperature",
+OVEN_CAVITY_SENSORS: tuple[WhirlpoolOvenCavitySensorEntityDescription, ...] = (
+    WhirlpoolOvenCavitySensorEntityDescription(
+        key="oven_state",
+        translation_key="oven_state",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(OVEN_CAVITY_STATE.values()),
+        value_fn=lambda oven, cavity: (
+            OVEN_CAVITY_STATE.get(state)
+            if (state := oven.get_cavity_state(cavity)) is not None
+            else None
+        ),
+    ),
+    WhirlpoolOvenCavitySensorEntityDescription(
+        key="oven_cook_mode",
+        translation_key="oven_cook_mode",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(OVEN_COOK_MODE.values()),
+        value_fn=lambda oven, cavity: (
+            OVEN_COOK_MODE.get(cook_mode)
+            if (cook_mode := oven.get_cook_mode(cavity)) is not None
+            else None
+        ),
+    ),
+    WhirlpoolOvenCavitySensorEntityDescription(
+        key="oven_current_temperature",
+        translation_key="oven_current_temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        value_fn=lambda oven, cavity: oven.get_temp(cavity),
     ),
-    WhirlpoolAirconSensorEntityDescription(
-        key="current_humidity",
-        name="Current Humidity",
-        device_class=SensorDeviceClass.HUMIDITY,
+    WhirlpoolOvenCavitySensorEntityDescription(
+        key="oven_target_temperature",
+        translation_key="oven_target_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=PERCENTAGE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        value_fn=lambda oven, cavity: oven.get_target_temp(cavity),
     ),
 )
 
-
-class AirConSensor(SensorEntity):
-    """Sensor entity for Whirlpool AirCon attributes (temp/humidity)."""
-
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-
-    def __init__(self, aircon: Aircon, description: WhirlpoolAirconSensorEntityDescription) -> None:
-        """Initialize the sensor."""
-        self.entity_description = description
-        self._aircon = aircon
-        self._attr_unique_id = f"{aircon.said}-{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, aircon.said)},
-            name=aircon.name if aircon.name else aircon.said,
-            manufacturer="Whirlpool",
-            model="Sixth Sense",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        """Register callback for aircon updates."""
-        self._aircon.register_attr_callback(self.async_write_ha_state)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister callback."""
-        self._aircon.unregister_attr_callback(self.async_write_ha_state)
-
-    @property
-    def available(self) -> bool:
-        """Return True if aircon is online."""
-        return self._aircon.get_online()
-
-    @property
-    def native_value(self) -> float | int | None:
-        """Return the sensor value (temp or humidity)."""
-        if self.entity_description.key == "current_temperature":
-            return self._aircon.get_current_temp()
-        if self.entity_description.key == "current_humidity":
-            return self._aircon.get_current_humidity()
-        return None
+# Sensors replaced by more capable entities (select and number respectively).
+DEPRECATED_OVEN_SENSOR_KEYS = ("oven_cook_mode", "oven_target_temperature")
 
 
-# -----------------------------------------------------------------------------------
-# The platform setup, registering both washer/dryer and aircon sensors
-# -----------------------------------------------------------------------------------
+def _build_oven_cavity_sensors(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    oven: Oven,
+    cavity: OvenCavity,
+) -> list[SensorEntity]:
+    """Build the sensors for a single oven cavity, handling deprecations."""
+    suffix = WhirlpoolOvenEntity.cavity_suffix(oven, cavity)
+    sensors: list[SensorEntity] = []
+    for description in OVEN_CAVITY_SENSORS:
+        # The oven cook mode and target temperature sensors have been replaced
+        # by select and number entities respectively.
+        if description.key in DEPRECATED_OVEN_SENSOR_KEYS and not deprecate_entity(
+            hass,
+            entity_registry,
+            platform_domain=Platform.SENSOR,
+            entity_unique_id=f"{oven.said}-{description.key}{suffix}",
+            issue_id=f"deprecated_{description.key}_{oven.said}{suffix}",
+            translation_key=f"deprecated_{description.key}",
+        ):
+            continue
+        sensors.append(WhirlpoolOvenCavitySensor(oven, cavity, description))
+    return sensors
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -329,19 +305,255 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Config flow entry for Whirlpool sensors."""
-    entities: list[SensorEntity] = []
-    appliances_manager = config_entry.runtime_data
+    appliances_manager = config_entry.runtime_data.manager
 
-    # Washer/Dryer sensors
-    for washer_dryer in appliances_manager.washer_dryers:
-        for description in SENSORS:
-            entities.append(WasherDryerClass(washer_dryer, description))
-        for description in SENSOR_TIMER:
-            entities.append(WasherDryerTimeClass(washer_dryer, description))
+    washer_sensors = [
+        WhirlpoolSensor(washer, description)
+        for washer in appliances_manager.washers
+        for description in WASHER_SENSORS
+    ]
 
-    # AirCon sensors (new)
-    for aircon in appliances_manager.aircons:
-        for desc in AIRCON_SENSORS:
-            entities.append(AirConSensor(aircon, desc))
+    washer_time_sensors = [
+        WasherTimeSensor(washer, description)
+        for washer in appliances_manager.washers
+        for description in WASHER_DRYER_TIME_SENSORS
+    ]
 
-    async_add_entities(entities)
+    dryer_sensors = [
+        WhirlpoolSensor(dryer, description)
+        for dryer in appliances_manager.dryers
+        for description in DRYER_SENSORS
+    ]
+
+    dryer_time_sensors = [
+        DryerTimeSensor(dryer, description)
+        for dryer in appliances_manager.dryers
+        for description in WASHER_DRYER_TIME_SENSORS
+    ]
+
+    entity_registry = er.async_get(hass)
+    oven_cavity_sensors = [
+        sensor
+        for oven in appliances_manager.ovens
+        for cavity in (OvenCavity.Upper, OvenCavity.Lower)
+        if oven.get_oven_cavity_exists(cavity)
+        for sensor in _build_oven_cavity_sensors(hass, entity_registry, oven, cavity)
+    ]
+
+    async_add_entities(
+        [
+            *(
+                AirconTemperature(ac, "current_temperature")
+                for ac in config_entry.runtime_data.aircons
+            ),
+            *(
+                AirconHumidity(ac, "current_humidity")
+                for ac in config_entry.runtime_data.aircons
+            ),
+            *(
+                LastCommunication(ac, "last_communication")
+                for ac in config_entry.runtime_data.aircons
+            ),
+            *washer_sensors,
+            *washer_time_sensors,
+            *dryer_sensors,
+            *dryer_time_sensors,
+            *oven_cavity_sensors,
+        ]
+    )
+
+
+class WhirlpoolSensor[_ApplianceT: Washer | Dryer](WhirlpoolEntity, SensorEntity):
+    """A class for the Whirlpool sensors."""
+
+    _appliance: _ApplianceT
+
+    def __init__(
+        self,
+        appliance: _ApplianceT,
+        description: WhirlpoolSensorEntityDescription[_ApplianceT],
+    ) -> None:
+        """Initialize the washer sensor."""
+        super().__init__(appliance, unique_id_suffix=f"-{description.key}")
+        self.entity_description: WhirlpoolSensorEntityDescription[_ApplianceT] = (
+            description
+        )
+
+    @property
+    @override
+    def native_value(self) -> StateType | str:
+        """Return native value of sensor."""
+        return self.entity_description.value_fn(self._appliance)
+
+
+class WhirlpoolTimeSensorBase(WhirlpoolEntity, RestoreSensor, ABC):
+    """Abstract base class for Whirlpool end-time timestamp sensors."""
+
+    _attr_should_poll = True
+
+    def __init__(self, appliance: Appliance, unique_id_suffix: str) -> None:
+        """Initialize the time sensor."""
+        super().__init__(appliance, unique_id_suffix=unique_id_suffix)
+
+        self._running: bool | None = None
+        self._value: datetime | None = None
+
+    @abstractmethod
+    def _is_finished(self) -> bool:
+        """Return true if the timer/cycle is in a finished state."""
+
+    @abstractmethod
+    def _is_running(self) -> bool:
+        """Return true if the timer/cycle is in a running state."""
+
+    @abstractmethod
+    def _get_seconds_remaining(self) -> int | None:
+        """Return the number of seconds remaining."""
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Register attribute updates callback."""
+        if restored_data := await self.async_get_last_sensor_data():
+            if isinstance(restored_data.native_value, datetime):
+                self._value = restored_data.native_value
+        await super().async_added_to_hass()
+
+    async def async_update(self) -> None:
+        """Update status of Whirlpool."""
+        await self._appliance.fetch_data()
+
+    @property
+    @override
+    def native_value(self) -> datetime | None:
+        """Calculate the time stamp for completion."""
+        now = utcnow()
+
+        if self._is_finished() and self._running:
+            self._running = False
+            self._value = now
+
+        if self._is_running():
+            self._running = True
+            if (seconds_remaining := self._get_seconds_remaining()) is None:
+                return self._value
+            new_timestamp = now + timedelta(seconds=seconds_remaining)
+            if self._value is None or (
+                isinstance(self._value, datetime)
+                and abs(new_timestamp - self._value) > timedelta(seconds=60)
+            ):
+                self._value = new_timestamp
+        return self._value
+
+
+class WasherTimeSensor(WhirlpoolTimeSensorBase):
+    """A timestamp class for Whirlpool washers."""
+
+    _appliance: Washer
+
+    def __init__(self, appliance: Washer, description: SensorEntityDescription) -> None:
+        """Initialize the washer sensor."""
+        super().__init__(appliance, unique_id_suffix=f"-{description.key}")
+        self.entity_description = description
+
+    @override
+    def _is_finished(self) -> bool:
+        return self._appliance.get_machine_state() in {
+            WasherMachineState.Complete,
+            WasherMachineState.Standby,
+        }
+
+    @override
+    def _is_running(self) -> bool:
+        return (
+            self._appliance.get_machine_state() is WasherMachineState.RunningMainCycle
+        )
+
+    @override
+    def _get_seconds_remaining(self) -> int | None:
+        return self._appliance.get_time_remaining()
+
+
+class DryerTimeSensor(WhirlpoolTimeSensorBase):
+    """A timestamp class for Whirlpool dryers."""
+
+    _appliance: Dryer
+
+    def __init__(self, appliance: Dryer, description: SensorEntityDescription) -> None:
+        """Initialize the dryer sensor."""
+        super().__init__(appliance, unique_id_suffix=f"-{description.key}")
+        self.entity_description = description
+
+    @override
+    def _is_finished(self) -> bool:
+        return self._appliance.get_machine_state() in {
+            DryerMachineState.Complete,
+            DryerMachineState.Standby,
+        }
+
+    @override
+    def _is_running(self) -> bool:
+        return self._appliance.get_machine_state() is DryerMachineState.RunningMainCycle
+
+    @override
+    def _get_seconds_remaining(self) -> int | None:
+        return self._appliance.get_time_remaining()
+
+
+class WhirlpoolOvenCavitySensor(WhirlpoolOvenEntity, SensorEntity):
+    """A class for Whirlpool oven cavity sensors."""
+
+    def __init__(
+        self,
+        oven: Oven,
+        cavity: OvenCavity,
+        description: WhirlpoolOvenCavitySensorEntityDescription,
+    ) -> None:
+        """Initialize the oven cavity sensor."""
+        super().__init__(
+            oven, cavity, description.translation_key, f"-{description.key}"
+        )
+        self.entity_description: WhirlpoolOvenCavitySensorEntityDescription = (
+            description
+        )
+
+    @property
+    @override
+    def native_value(self) -> StateType:
+        """Return native value of sensor."""
+        return self.entity_description.value_fn(self._appliance, self.cavity)
+
+
+class AirconTemperature(AirconEntity, SensorEntity):
+    """Keep the original -current_temperature ID, measurement class and unit."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+
+    @property
+    def native_value(self) -> float | None:
+        return self.ac.read(self.ac.appliance.get_current_temp)
+
+
+class AirconHumidity(AirconEntity, SensorEntity):
+    """Keep the original -current_humidity ID, measurement class and unit."""
+
+    _attr_device_class = SensorDeviceClass.HUMIDITY
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    @property
+    def native_value(self) -> int | None:
+        return self.ac.humidity
+
+
+class LastCommunication(AirconEntity, SensorEntity):
+    """Last good cloud data receipt, visible even with the AC offline."""
+
+    always_available = True
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.ac.last_communication

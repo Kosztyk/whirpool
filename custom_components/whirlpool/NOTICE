@@ -1,0 +1,15 @@
+Whirlpool Native 1.1.1
+
+Adapted from the Whirlpool Appliances integration in Home Assistant Core
+2026.12.4 by the Home Assistant contributors, licensed under Apache-2.0.
+https://github.com/home-assistant/core/tree/2026.12.4/homeassistant/components/whirlpool
+
+Modified files include setup, config flow, platform and entity modules,
+manifest, diagnostics, icons and translations. Changes add the 1.0.1 AC
+sensor identity scheme, availability tracking, controls, localization,
+discovery safeguards, per-account AWS identity handling, and periodic
+refresh across HTTP devices.
+
+Whirlpool Native is an independent custom integration. The separately
+installed whirlpool-sixth-sense 2.2.0 SDK is provided by its upstream authors.
+https://github.com/abmantis/whirlpool-sixth-sense/tree/2.2.0

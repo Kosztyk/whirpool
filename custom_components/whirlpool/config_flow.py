@@ -1,40 +1,40 @@
+# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.0.
 """Config flow for Whirlpool Appliances integration."""
 
-from __future__ import annotations
-
-from collections.abc import Mapping
 import logging
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, override
 
+import probatio
 from aiohttp import ClientError
-import voluptuous as vol
-from whirlpool.appliancesmanager import AppliancesManager
-from whirlpool.auth import AccountLockedError as WhirlpoolAccountLocked, Auth
-from whirlpool.backendselector import BackendSelector
-
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_PASSWORD, CONF_REGION, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_BRAND, CONF_BRANDS_MAP, CONF_REGIONS_MAP, DOMAIN
+from whirlpool.auth import AccountLockedError as WhirlpoolAccountLocked
+from whirlpool.auth import Auth
+from whirlpool.backendselector import BackendSelector
+
+from .appliances_manager import AppliancesManager
+from .const import BRANDS_CONF_MAP, CONF_BRAND, DOMAIN, REGIONS_CONF_MAP
 
 _LOGGER = logging.getLogger(__name__)
 
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PASSWORD): str,
-        vol.Required(CONF_REGION): vol.In(list(CONF_REGIONS_MAP)),
-        vol.Required(CONF_BRAND): vol.In(list(CONF_BRANDS_MAP)),
+        probatio.Required(CONF_USERNAME): str,
+        probatio.Required(probatio.Secret(CONF_PASSWORD)): str,
+        probatio.Required(CONF_REGION): probatio.In(list(REGIONS_CONF_MAP)),
+        probatio.Required(CONF_BRAND): probatio.In(list(BRANDS_CONF_MAP)),
     }
 )
 
-REAUTH_SCHEMA = vol.Schema(
+REAUTH_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_PASSWORD): str,
-        vol.Required(CONF_BRAND): vol.In(list(CONF_BRANDS_MAP)),
+        probatio.Required(probatio.Secret(CONF_PASSWORD)): str,
+        probatio.Required(CONF_BRAND): probatio.In(list(BRANDS_CONF_MAP)),
     }
 )
 
@@ -48,29 +48,45 @@ async def authenticate(
     Returns the error translation key if authentication fails, or None on success.
     """
     session = async_get_clientsession(hass)
-    region = CONF_REGIONS_MAP[data[CONF_REGION]]
-    brand = CONF_BRANDS_MAP[data[CONF_BRAND]]
+    region = REGIONS_CONF_MAP[data.get(CONF_REGION, "EU")]
+    brand = BRANDS_CONF_MAP[data.get(CONF_BRAND, "Whirlpool")]
     backend_selector = BackendSelector(brand, region)
     auth = Auth(backend_selector, data[CONF_USERNAME], data[CONF_PASSWORD], session)
 
     try:
-        await auth.do_auth()
+        await auth.do_auth(store=False)
     except WhirlpoolAccountLocked:
         return "account_locked"
-    except (TimeoutError, ClientError):
+    except TimeoutError, ClientError:
         return "cannot_connect"
-    except Exception:
-        _LOGGER.exception("Unexpected exception")
+    except Exception as err:
+        _LOGGER.error("Whirlpool authentication failed (%s)", type(err).__name__)
         return "unknown"
 
-    if not auth.is_access_token_valid():
+    if not auth.is_access_token_valid() or not auth.get_access_token():
         return "invalid_auth"
 
     if check_appliances_exist:
         appliances_manager = AppliancesManager(backend_selector, auth, session)
-        await appliances_manager.fetch_appliances()
+        try:
+            if not await appliances_manager.connect():
+                return "cannot_connect"
+        except WhirlpoolAccountLocked:
+            return "account_locked"
+        except ClientError, TimeoutError, ValueError, KeyError, TypeError:
+            return "cannot_connect"
+        finally:
+            await appliances_manager.disconnect()
 
-        if not appliances_manager.aircons and not appliances_manager.washer_dryers:
+        if (
+            not appliances_manager.aircons
+            and not appliances_manager.washers
+            and not appliances_manager.dryers
+            and not appliances_manager.ovens
+            and not appliances_manager.microwaves
+            and not appliances_manager.refrigerators
+            and not appliances_manager.unsupported_appliances
+        ):
             return "no_appliances"
 
     return None
@@ -111,6 +127,7 @@ class WhirlpoolConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"name": "Whirlpool"},
         )
 
+    @override
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
         """Handle the initial step."""
         if user_input is None:
