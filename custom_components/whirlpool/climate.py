@@ -1,10 +1,11 @@
-# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.0.
+# Adapted from Home Assistant Core 2026.12.4 for Whirlpool Native 1.1.2.
 """Platform for climate integration."""
 
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, override
 
 from homeassistant.components.climate import (
-    ATTR_HVAC_MODE,
     DEFAULT_MAX_HUMIDITY,
     DEFAULT_MIN_HUMIDITY,
     FAN_AUTO,
@@ -16,9 +17,10 @@ from homeassistant.components.climate import (
     SWING_OFF,
     ClimateEntity,
     ClimateEntityFeature,
+    ClimateServiceArgument,
     HVACMode,
 )
-from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -109,9 +111,12 @@ class AirConEntity(AirconEntity, ClimateEntity):
     def native_target_temperature(self) -> float | None:
         return self.ac.read(self.ac.appliance.get_temp)
 
+    @override
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        """Apply the optional HVAC mode and target temperature in one action."""
         await self._set_mode_and_temperature(
-            kwargs.get(ATTR_HVAC_MODE), kwargs[ATTR_TEMPERATURE]
+            hvac_mode=kwargs.get(ClimateServiceArgument.HVAC_MODE),
+            temperature=kwargs[ClimateServiceArgument.TEMPERATURE],
         )
 
     @property
@@ -156,8 +161,10 @@ class AirConEntity(AirconEntity, ClimateEntity):
             return HVACMode.AUTO
         return AIRCON_MODE_MAP.get(self.ac.read(self.ac.appliance.get_mode))
 
+    @override
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        await self._set_mode_and_temperature(hvac_mode, None)
+        """Change mode without writing a temperature."""
+        await self._set_mode_and_temperature(hvac_mode=hvac_mode, temperature=None)
 
     async def _set_mode_and_temperature(
         self, hvac_mode: HVACMode | None, temperature: float | None
@@ -170,25 +177,27 @@ class AirConEntity(AirconEntity, ClimateEntity):
         auto = hvac_mode == HVACMode.AUTO
         appliance = self.ac.appliance
 
-        async def change() -> bool:
-            if hvac_mode == HVACMode.OFF:
-                if not await appliance.set_power_on(False):
-                    return False
-            elif hvac_mode is not None:
-                mode = (
-                    AirconMode.SixthSense
-                    if auto
-                    else HVAC_MODE_TO_AIRCON_MODE[hvac_mode]
-                )
-                if not await appliance.set_mode(mode):
-                    return False
-            if temperature is not None and not await appliance.set_temp(temperature):
-                return False
-            if hvac_mode not in (None, HVACMode.OFF) and not appliance.get_power_on():
-                return await appliance.set_power_on(True)
-            return True
+        steps: list[Callable[[], Awaitable[bool]]] = []
+        if hvac_mode == HVACMode.OFF:
+            steps.append(partial(appliance.set_power_on, False))
+        elif hvac_mode is not None:
+            mode = (
+                AirconMode.SixthSense if auto else HVAC_MODE_TO_AIRCON_MODE[hvac_mode]
+            )
+            steps.append(partial(appliance.set_mode, mode))
 
-        await self.ac.command(change, feature="sixth_sense" if auto else None)
+        if temperature is not None:
+            steps.append(partial(appliance.set_temp, temperature))
+
+        if hvac_mode not in (None, HVACMode.OFF):
+            steps.append(self._ensure_power_on)
+
+        await self.ac.command(*steps, feature="sixth_sense" if auto else None)
+
+    async def _ensure_power_on(self) -> bool:
+        """Check power under the command lock after the settings were accepted."""
+        appliance = self.ac.appliance
+        return appliance.get_power_on() or await appliance.set_power_on(True)
 
     @property
     def fan_mode(self) -> str:

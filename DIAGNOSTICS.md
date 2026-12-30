@@ -25,7 +25,7 @@ The primary Whirlpool login and the AWS IoT identity request are separate. After
 | `failed` | Another AWS failure occurred. Check the SDK messages in the current logs. |
 | `not_attempted` | Setup has not reached AWS discovery. Check the primary login and HTTP discovery first. |
 
-Version 1.1.1 only treats the first Cognito identity 401 as optional when **all** of the following hold.
+Since 1.1.1, Whirlpool Native treats the first Cognito identity 401 as optional only when **all** of the following hold.
 
 - The account is in the EU region and the primary access token is present and valid.
 - Owned appliance discovery succeeded with a nonempty inventory.
@@ -73,7 +73,9 @@ The **Target humidity** number and `climate.set_humidity` share the same validat
 
 ## Commands and support
 
-The integration reports rejected commands to Home Assistant. For a combined mode and temperature request, a failure stops subsequent steps. Previously accepted steps can still take effect. After a successful request the integration schedules a read after three seconds. Rapid changes share the final read. Check the updated state in Home Assistant and the app.
+When the Whirlpool SDK reports a failure, Whirlpool Native stops the remaining steps and reports the failure to Home Assistant. Earlier changes can still take effect. For example, heating may be active even if the temperature request failed.
+
+If the SDK reported success for any step, Whirlpool Native schedules a state update after three seconds, including after a partial failure. Rapid changes share the final read. The integration adds no write retries. Check the reported settings in Home Assistant and the appliance app.
 
 `failed_commands_since_setup` counts failed AC requests during the current session. A zero count alone cannot verify physical operation.
 

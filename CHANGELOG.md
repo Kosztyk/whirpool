@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2 — 30 December 2026
+
+- Refresh the AC state when a combined `climate.set_temperature` action succeeds only in part. For example, if the mode succeeds and the target fails, Home Assistant reports the failure and requests the latest settings.
+- Keep the mode and target together when commands arrive close together. A temperature-only request leaves the power state unchanged.
+- Add 13 regression tests, including Home Assistant actions for heating to 23 °C from both off and cooling. The tests simulate appliance responses.
+- Keep the existing account entry, entity IDs, sensor history and Whirlpool SDK version.
+
+[Combined action example](README.md#set-heating-and-temperature-together) · [Upgrade guide](custom_components/whirlpool/UPGRADE.md) · [Validation](VALIDATION.md)
+
 ## 1.1.1 — 30 December 2026
 
 - Handle an optional AWS Cognito identity denial on working EU accounts without logging the same 401 twice. The outcome remains visible in [diagnostics](DIAGNOSTICS.md#aws-identity-and-login).

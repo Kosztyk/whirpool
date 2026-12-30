@@ -282,9 +282,12 @@ class AirconState:
         return self.controls[key] == code
 
     async def command(
-        self, operation: Callable[[], Awaitable[bool]], *, feature: str | None = None
+        self,
+        operation: Callable[[], Awaitable[bool]],
+        *following: Callable[[], Awaitable[bool]],
+        feature: str | None = None,
     ) -> None:
-        """Report rejected commands without changing the last confirmed state."""
+        """Run the steps under one lock, stopping on the first failure."""
         async with self._lock:
             if not self.connected:
                 raise HomeAssistantError(
@@ -294,13 +297,21 @@ class AirconState:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="unsupported_capability"
                 )
+            accepted = False
             try:
                 async with asyncio.timeout(45):
-                    if await operation():
-                        self._schedule_confirmation()
+                    for step in (operation, *following):
+                        if not await step():
+                            break
+                        accepted = True
+                    else:
                         return
             except _NETWORK_ERRORS as err:
                 _LOGGER.debug("Whirlpool AC command failed (%s)", type(err).__name__)
+            finally:
+                # A mode can take effect even if the subsequent setpoint fails.
+                if accepted:
+                    self._schedule_confirmation()
             self.failed_commands += 1
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="request_failed"

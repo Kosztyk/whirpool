@@ -361,3 +361,93 @@ async def test_empty_start_and_late_recovery(state):
         assert runtime.last_communication is not None
     finally:
         await runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("replies", "mode", "power", "writes"),
+    [
+        (
+            [True, False],
+            "heat",
+            "0",
+            [{"Cavity_OpSetMode": "3"}, {"Sys_OpSetTargetTemp": "230"}],
+        ),
+        (
+            [True, TimeoutError()],
+            "heat",
+            "0",
+            [{"Cavity_OpSetMode": "3"}, {"Sys_OpSetTargetTemp": "230"}],
+        ),
+        (
+            [True, True, False],
+            "heat",
+            "0",
+            [
+                {"Cavity_OpSetMode": "3"},
+                {"Sys_OpSetTargetTemp": "230"},
+                {"Sys_OpSetPowerOn": "1"},
+            ],
+        ),
+        (
+            [True, False],
+            "off",
+            "1",
+            [{"Sys_OpSetPowerOn": "0"}, {"Sys_OpSetTargetTemp": "230"}],
+        ),
+    ],
+)
+async def test_partial_change_refreshes_once(
+    state, monkeypatch, replies, mode, power, writes
+):
+    """Stop at a rejected step and read state once after a successful prefix."""
+    monkeypatch.setattr(ac, "CONFIRM_SECONDS", 0)
+    unit = state.appliance
+    unit.update_attributes({"Sys_OpSetPowerOn": power}, 42)
+    unit.send_attributes.side_effect = replies
+    with pytest.raises(HomeAssistantError) as failure:
+        await AirConEntity(state).async_set_temperature(temperature=23, hvac_mode=mode)
+    assert failure.value.translation_key == "request_failed"
+    assert state.failed_commands == 1
+    assert state._confirm is not None
+    await state._confirm
+    unit.fetch_data.assert_awaited_once_with()
+    assert unit.send_attributes.await_args_list == [call(payload) for payload in writes]
+
+
+@pytest.mark.parametrize(
+    ("mode", "key", "value"),
+    [
+        ("cool", "Cavity_OpSetMode", "1"),
+        ("fan_only", "Cavity_OpSetMode", "2"),
+        ("auto", "Cavity_OpSetMode", "4"),
+        ("off", "Sys_OpSetPowerOn", "0"),
+    ],
+)
+async def test_combined_other_modes(state, mode, key, value):
+    """Preserve the other modes, including 6th Sense and explicit off."""
+    await AirConEntity(state).async_set_temperature(temperature=22, hvac_mode=mode)
+    assert state.appliance.send_attributes.await_args_list == [
+        call({key: value}),
+        call({"Sys_OpSetTargetTemp": "220"}),
+    ]
+
+
+async def test_concurrent_combined_actions(state):
+    """A second action cannot send its mode between the first mode and setpoint."""
+
+    async def accept(_payload):
+        await asyncio.sleep(0)
+        return True
+
+    state.appliance.send_attributes.side_effect = accept
+    climate = AirConEntity(state)
+    await asyncio.gather(
+        climate.async_set_temperature(temperature=23, hvac_mode="heat"),
+        climate.async_set_temperature(temperature=21, hvac_mode="cool"),
+    )
+    assert state.appliance.send_attributes.await_args_list == [
+        call({"Cavity_OpSetMode": "3"}),
+        call({"Sys_OpSetTargetTemp": "230"}),
+        call({"Cavity_OpSetMode": "1"}),
+        call({"Sys_OpSetTargetTemp": "210"}),
+    ]

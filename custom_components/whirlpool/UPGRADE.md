@@ -1,6 +1,6 @@
-# Upgrading to Whirlpool Native 1.1.1
+# Upgrading to Whirlpool Native 1.1.2
 
-This guide covers existing installations of the custom Whirlpool integration, including 1.0.0, 1.0.1 and 1.1.0. For a first installation, follow the [setup instructions](https://github.com/Kosztyk/whirpool#installation).
+This guide covers existing installations of the custom Whirlpool integration, including 1.0.0, 1.0.1, 1.1.0 and 1.1.1. For a first installation, follow the [setup instructions](https://github.com/Kosztyk/whirpool#installation).
 
 ## Before you start
 
@@ -12,10 +12,10 @@ This guide covers existing installations of the custom Whirlpool integration, in
 
 Use the same installation method you normally use.
 
-- **HACS** — Open the repository and select **Download** or **Redownload**. Choose 1.1.1 if listed. If HACS offers only the old release, select **main** under **Need a different version?** and check the downloaded manifest.
+- **HACS** — Open the repository and select **Download** or **Redownload**. Choose version 1.1.2. If it is missing, refresh the repository or use the manual instructions below.
 - **Manual** — Unpack the source or install ZIP in a temporary directory. A GitHub source ZIP contains an outer project folder. Locate `custom_components/whirlpool` inside it and replace the old `whirlpool` directory with that entire folder. Leave other custom components in place.
 
-Confirm that `/config/custom_components/whirlpool/manifest.json` shows domain `whirlpool` and version `1.1.1`. Restart Home Assistant Core once. Home Assistant manages `whirlpool-sixth-sense==2.2.0` automatically.
+Confirm that `/config/custom_components/whirlpool/manifest.json` shows domain `whirlpool` and version `1.1.2`. Restart Home Assistant Core once. Home Assistant manages `whirlpool-sixth-sense==2.2.0` automatically.
 
 **Keep the existing Whirlpool entry in Settings → Devices & services.** Removing and recreating the entry can break entity associations. The domain also overrides the bundled Whirlpool Appliances integration.
 
@@ -41,6 +41,23 @@ These are internal identifiers. Use your existing **entity IDs** in dashboard ca
 4. Open **Settings → System → Logs** and check Whirlpool messages from the latest startup. Earlier Cognito errors can remain visible. In the entry's downloaded diagnostics, `data.discovery.aws_status` may say `optional_identity_401` even while the AC is working. See the [diagnostic guide](https://github.com/Kosztyk/whirpool/blob/main/DIAGNOSTICS.md) for other results.
 
 If an entity appears twice or is missing, compare the entry, device and entity IDs with your notes before editing any dashboard or deleting registry records.
+
+## Set heating and temperature together
+
+Replace `climate.example` with the AC entity ID. This action can turn on the AC.
+
+```yaml
+action: climate.set_temperature
+target:
+  entity_id: climate.example
+data:
+  temperature: 23
+  hvac_mode: heat
+```
+
+Whirlpool Native sends the mode first, then the target. For an AC that is off, it requests power only after the Whirlpool SDK reports success for both settings. Omit `hvac_mode` to change the target without changing power.
+
+If the mode succeeds but the temperature request fails, Home Assistant reports the failure. Starting with 1.1.2, Whirlpool Native also requests an update so you can see which settings took effect.
 
 ## Rollback
 

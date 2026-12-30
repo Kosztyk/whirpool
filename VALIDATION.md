@@ -1,6 +1,12 @@
-# Validation for Whirlpool Native 1.1.1
+# Validation for Whirlpool Native 1.1.2
 
-## Live verification
+## Live verification of 1.1.2
+
+After an upgrade from 1.1.1 on Home Assistant Core 2026.12.4, all 11 AC entities remained available with their existing IDs. Communication continued, and Recorder showed consecutive five-minute statistics for temperature and humidity across the restart. No Whirlpool-specific errors appeared during the post-startup check.
+
+The check was read-only. The command tests below used simulated appliance responses. A successful SDK response alone does not confirm that physical hardware applied a setting.
+
+### Earlier verification of 1.1.1
 
 A read-only check on 30 December 2026 covered one EU Whirlpool SPIW312A2WF air conditioner after an upgrade from 1.1.0 to 1.1.1 on Home Assistant Core 2026.12.4.
 
@@ -14,11 +20,14 @@ A read-only check on 30 December 2026 covered one EU Whirlpool SPIW312A2WF air c
 
 ## Automated tests
 
-**82 tests and 11 subtests passed** on CPython 3.14.11, Home Assistant Core 2026.12.4 and `whirlpool-sixth-sense` 2.2.0. The suite uses Home Assistant and the Whirlpool library with simulated network responses and synthetic appliance data.
+**95 tests and 11 subtests passed** on CPython 3.14.11, Home Assistant Core 2026.12.4 and `whirlpool-sixth-sense` 2.2.0. The suite uses Home Assistant and the Whirlpool library with simulated network responses and synthetic appliance data. The four combined-action service tests also passed on Core 2027.1.0.dev0 with the same SDK.
 
 | Test area | What was verified |
 | --- | --- |
-| Optional AWS identity | The original double log was reproduced with an EU AC and a shared endpoint 404. On 1.1.1, setup and reload each made one identity request, preserved 11 usable entities with stable IDs and reported the optional 401 only in debug logging and diagnostics. |
+| Heating and temperature | The real Home Assistant action `climate.set_temperature` with `hvac_mode: heat` and `temperature: 23` reached the custom integration. The SDK sent mode 3 then target 230. An initially off AC received power-on last. The entity showed heat and 23 °C after simulated appliance feedback. |
+| Partial acceptance | Five tests reproduced missing readback on 1.1.1. The new build reads once after a partially accepted action. The service test confirms that a rejected 23 °C target leaves the confirmed 22 °C target in place while the accepted heating mode becomes visible. |
+| Failure and ordering | A rejected mode stops before the target write. Rejected or timed-out target writes prevent startup. The action still reports failure. Rapid heat and cool requests retain their own targets. Explicit off, fan-only, cool and Auto retain their SDK mappings. |
+| Optional AWS identity | The original double log was reproduced with an EU AC and a shared endpoint 404. On 1.1.2, setup and reload each made one identity request, preserved 11 usable entities with stable IDs and reported the optional 401 only in debug logging and diagnostics. |
 | Primary authentication | Home Assistant started a reauthentication flow for rejected credentials (401) and a locked account (423). Empty access tokens were rejected even with a future expiry. |
 | AWS error isolation | Tested two simultaneous accounts, missing registered devices, previously discovered AWS devices, US accounts, unusable snapshots, redirected responses, later AWS credentials, 403, 500, timeout, cancellation and successful AWS discovery. |
 | Home Assistant setup | Custom integration loads under the original domain and config-entry version. Three pre-existing entity registry records and their device association survive setup, reload and unload. |

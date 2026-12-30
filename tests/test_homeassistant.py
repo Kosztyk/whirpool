@@ -9,7 +9,7 @@ import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import MappingProxyType
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import pytest_asyncio
@@ -17,7 +17,7 @@ from homeassistant import bootstrap, config_entries, loader
 from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.core import HomeAssistant
 from homeassistant.core_config import async_process_ha_core_config
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -610,3 +610,121 @@ async def test_primary_login_still_starts_reauth(
         "could not authenticate" in record.getMessage() for record in caplog.records
     )
     assert "no-account" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["cool", "off"])
+async def test_combined_heat_service(hass: HomeAssistant, cloud, initial: str) -> None:
+    """One HA action sends heat and 23 °C, powering up only if needed."""
+    send, _ = cloud
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    unit = entry.runtime_data.manager.aircons[0]
+    unit.update_attributes({"Sys_OpSetPowerOn": "0" if initial == "off" else "1"}, 1)
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == initial
+
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"temperature": 23, "hvac_mode": "heat"},
+        target={"entity_id": CLIMATE},
+        blocking=True,
+    )
+    expected = [
+        call({"Cavity_OpSetMode": "3"}),
+        call({"Sys_OpSetTargetTemp": "230"}),
+    ]
+    if initial == "off":
+        expected.append(call({"Sys_OpSetPowerOn": "1"}))
+    assert send.await_args_list == expected
+    assert hass.states.get(CLIMATE).state == initial
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+
+    unit.update_attributes(
+        {
+            "Cavity_OpStatusMode": "3",
+            "Cavity_OpSetMode": "3",
+            "Sys_OpSetTargetTemp": "230",
+            "Sys_OpSetPowerOn": "1",
+        },
+        2,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == "heat"
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 23
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_combined_mode_rejection(hass: HomeAssistant, cloud) -> None:
+    """An unsupported or rejected mode must prevent the setpoint write."""
+    send, _ = cloud
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+
+    async def set_mode(mode: str) -> None:
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"temperature": 23, "hvac_mode": mode},
+            target={"entity_id": CLIMATE},
+            blocking=True,
+        )
+
+    with pytest.raises(ServiceValidationError):
+        await set_mode("dry")
+    send.assert_not_awaited()
+    send.return_value = False
+    with pytest.raises(HomeAssistantError) as error:
+        await set_mode("heat")
+    assert error.value.translation_key == "request_failed"
+    send.assert_awaited_once_with({"Cavity_OpSetMode": "3"})
+    assert entry.runtime_data.aircons[0]._confirm is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_combined_partial_readback(
+    hass: HomeAssistant, cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refresh after an accepted mode and refused temperature, without retrying."""
+    from custom_components.whirlpool import ac
+
+    monkeypatch.setattr(ac, "CONFIRM_SECONDS", 0)
+    send, _ = cloud
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    state = entry.runtime_data.aircons[0]
+    unit = state.appliance
+
+    async def read_device() -> bool:
+        unit.update_attributes({"Cavity_OpStatusMode": "3", "Cavity_OpSetMode": "3"}, 3)
+        return True
+
+    unit.fetch_data = AsyncMock(side_effect=read_device)
+    send.side_effect = [True, False]
+    with pytest.raises(HomeAssistantError) as error:
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"temperature": 23, "hvac_mode": "heat"},
+            target={"entity_id": CLIMATE},
+            blocking=True,
+        )
+    assert error.value.translation_key == "request_failed"
+    assert state.failed_commands == 1
+    assert state._confirm is not None
+    await state._confirm
+    await hass.async_block_till_done()
+    unit.fetch_data.assert_awaited_once_with()
+    assert send.await_args_list == [
+        call({"Cavity_OpSetMode": "3"}),
+        call({"Sys_OpSetTargetTemp": "230"}),
+    ]
+    assert hass.states.get(CLIMATE).state == "heat"
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+    assert await hass.config_entries.async_unload(entry.entry_id)

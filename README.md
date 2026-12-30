@@ -4,7 +4,7 @@ Whirlpool Native adds separate **temperature and humidity sensors** to Home Assi
 
 [Install or upgrade](#installation) · [AC entities](#air-conditioner-entities) · [Dashboard examples](#dashboard-examples) · [Troubleshooting](DIAGNOSTICS.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
-**Version 1.1.1** · Tested with Home Assistant Core **2026.12.4** · Requires a Whirlpool cloud account and internet access
+**Version 1.1.2** · Tested with Home Assistant Core **2026.12.4** · Requires a Whirlpool cloud account and internet access
 
 > [!IMPORTANT]
 > This custom integration uses the same `whirlpool` domain as the built-in Whirlpool Appliances integration. It replaces the built-in implementation while installed. **Keep your existing account entry** when upgrading to preserve entity associations and history.
@@ -17,16 +17,16 @@ Before upgrading, back up your configuration and Recorder database. Follow the [
 
 1. Open **HACS → ⋮ → Custom repositories**. Add `https://github.com/Kosztyk/whirpool` with type **Integration**.
 2. Open **Whirlpool Native** and choose **Download** or **Redownload**. An older listing may say **Whirlpool Appliances**.
-3. Check the version before downloading. If the latest release is still 1.0.0, use **Need a different version?** and choose **main** for the current source, or use the manual instructions below.
+3. Choose version **1.1.2**. If it is missing, refresh the repository or use the manual instructions below.
 4. Restart Home Assistant.
 
 See the HACS guides for [custom repositories](https://www.hacs.xyz/docs/faq/custom_repositories/) and [version selection](https://www.hacs.xyz/docs/use/repositories/dashboard/).
 
 ### Manual installation
 
-1. [Download the main branch](https://github.com/Kosztyk/whirpool/archive/refs/heads/main.zip) and extract it in a temporary directory.
+1. Download `whirlpool-native-v1.1.2-install.zip` from the [v1.1.2 release](https://github.com/Kosztyk/whirpool/releases/tag/v1.1.2) and extract it in a temporary directory.
 2. Inside the extracted project, copy only `custom_components/whirlpool` into your Home Assistant configuration. Replace the old integration folder if present.
-3. Verify that `/config/custom_components/whirlpool/manifest.json` contains `"version": "1.1.1"`. Restart Home Assistant.
+3. Verify that `/config/custom_components/whirlpool/manifest.json` contains `"version": "1.1.2"`. Restart Home Assistant.
 
 The repository is spelled **whirpool**. The Home Assistant folder and domain are spelled **whirlpool**.
 
@@ -60,7 +60,24 @@ A fully supported AC exposes 11 entities. The first five provide climate control
 | Display | Switches the appliance display on or off. |
 | Target humidity | Sets the same value as `climate.set_humidity`. A humidity reading alone does not enable this control. |
 
-Check the appliance app after trying a new control. A successful request means Whirlpool accepted it. The next update confirms the reported state. For missing controls, see [how capabilities are detected](DIAGNOSTICS.md#missing-controls).
+Check the appliance app after trying a new control. A successful request means the SDK reported success. Check the next update for the state reported by the appliance. For missing controls, see [how capabilities are detected](DIAGNOSTICS.md#missing-controls).
+
+## Set heating and temperature together
+
+Replace `climate.example` with the AC entity ID. This action can turn on the AC.
+
+```yaml
+action: climate.set_temperature
+target:
+  entity_id: climate.example
+data:
+  temperature: 23
+  hvac_mode: heat
+```
+
+Whirlpool Native sends the mode first, then the target. For an AC that is off, it requests power only after the Whirlpool SDK reports success for both settings. Omit `hvac_mode` to change the target without changing power.
+
+If the mode succeeds but the temperature request fails, Home Assistant reports the failure. Starting with 1.1.2, Whirlpool Native also requests an update so you can see which settings took effect.
 
 ## Dashboard examples
 
@@ -97,7 +114,7 @@ tap_action:
   action: more-info
 ```
 
-## What changed in 1.1.1?
+## AWS identity checks since 1.1.1
 
 Some EU accounts receive an HTTP 401 during an optional AWS identity check even when their AC is working. Version 1.1.1 records this specific case as `optional_identity_401` in diagnostics and at debug level. It avoids two error messages for the same response. A rejected primary login still prompts for reauthentication during setup.
 
