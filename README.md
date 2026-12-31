@@ -2,12 +2,32 @@
 
 Whirlpool Native adds separate **temperature and humidity sensors** to Home Assistant so you can graph both readings, track long-term statistics and use them in automations. On compatible air conditioners it also exposes 6th Sense, Turbo, Eco, Quiet, the display and a humidity target.
 
-[Install or upgrade](#installation) · [AC entities](#air-conditioner-entities) · [Dashboard examples](#dashboard-examples) · [Troubleshooting](DIAGNOSTICS.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
+[Download v1.1.3](https://github.com/Kosztyk/whirpool/releases/download/v1.1.3/whirlpool-native-v1.1.3-install.zip) · [Install or upgrade](#installation) · [AC entities](#air-conditioner-entities) · [Dashboard examples](#dashboard-examples) · [Troubleshooting](DIAGNOSTICS.md) · [Changelog](CHANGELOG.md) · [Validation](VALIDATION.md)
 
-**Version 1.1.2** · Tested with Home Assistant Core **2026.12.4** · Requires a Whirlpool cloud account and internet access
+**Version 1.1.3** · Tested with Home Assistant Core **2026.12.4** · Requires a Whirlpool cloud account and internet access
 
 > [!IMPORTANT]
 > This custom integration uses the same `whirlpool` domain as the built-in Whirlpool Appliances integration. It replaces the built-in implementation while installed. **Keep your existing account entry** when upgrading to preserve entity associations and history.
+
+## What changed in 1.1.3
+
+Whirlpool Native now checks the AC model before offering controls. It also distinguishes a missing reading from a confirmed **Off**. If your automations react to power, fan, swing or switch changes, check for the exact state you need. A connected AC can report **Unknown** for one setting while other readings continue to update.
+
+| Feature | Behavior in 1.1.3 |
+| --- | --- |
+| Model detection | Whirlpool Native checks the model profile and live permissions for modes, fan speeds, swing and optional switches. A profile lookup failure still allows discovery from reported settings. |
+| Turbo and Eco | On models that require it, enabling one clears the other in the same request. Turning either off changes only that setting. An unavailable companion setting blocks the paired request. |
+| Eco restrictions | The SPIW312A2WF AirConnect EMEA V1 profile blocks Eco in Fan only and 6th Sense. If the selected mode is unknown on a restricted model, wait for a fresh reading before enabling Eco. |
+| 6th Sense | The AC manages temperature in Auto. The manual target is hidden and incompatible temperature requests are rejected before any write, even while a change to Auto is pending. |
+| Display and other switches | Known switches retain their IDs through missing readings and reloads. A partial update changes only the reported settings. Offline or stale devices show **Unavailable**. |
+| Command failures | If Whirlpool explicitly refuses or times out an AC command, the sequence stops even if the HTTP status was 200. This prevents a later power-on after a rejected setting. |
+| Connection diagnostics | The [diagnostic guide](DIAGNOSTICS.md#connection-and-freshness) explains login and token renewal, HTTP refreshes, WebSocket reconnections, failure reasons and recovery times. |
+
+### Setting humidity on the SPIW312A2WF
+
+Turn the AC on, select **6th Sense** and wait for the climate entity to report **Auto**. You can then change a supported target with the **Target humidity** number or `climate.set_humidity`. The two controls share the same checks. A humidity request never powers on the AC or switches modes.
+
+While the AC is off or in a manual mode, the number can still show the reported target. Writes are blocked and the climate humidity control is hidden. **Current humidity** always refers to the measured room humidity. An independent check confirmed 50% and 55% on one unit. The full range and the ability to maintain a particular room humidity remain unverified. See [humidity diagnostics](DIAGNOSTICS.md#target-humidity) for readback details.
 
 ## Installation
 
@@ -17,16 +37,16 @@ Before upgrading, back up your configuration and Recorder database. Follow the [
 
 1. Open **HACS → ⋮ → Custom repositories**. Add `https://github.com/Kosztyk/whirpool` with type **Integration**.
 2. Open **Whirlpool Native** and choose **Download** or **Redownload**. An older listing may say **Whirlpool Appliances**.
-3. Choose version **1.1.2**. If it is missing, refresh the repository or use the manual instructions below.
+3. Choose version **1.1.3**. If it is missing, refresh the repository or use the manual instructions below.
 4. Restart Home Assistant.
 
 See the HACS guides for [custom repositories](https://www.hacs.xyz/docs/faq/custom_repositories/) and [version selection](https://www.hacs.xyz/docs/use/repositories/dashboard/).
 
 ### Manual installation
 
-1. Download `whirlpool-native-v1.1.2-install.zip` from the [v1.1.2 release](https://github.com/Kosztyk/whirpool/releases/tag/v1.1.2) and extract it in a temporary directory.
+1. Download `whirlpool-native-v1.1.3-install.zip` from the [v1.1.3 release](https://github.com/Kosztyk/whirpool/releases/tag/v1.1.3) and extract it in a temporary directory.
 2. Inside the extracted project, copy only `custom_components/whirlpool` into your Home Assistant configuration. Replace the old integration folder if present.
-3. Verify that `/config/custom_components/whirlpool/manifest.json` contains `"version": "1.1.2"`. Restart Home Assistant.
+3. Verify that `/config/custom_components/whirlpool/manifest.json` contains `"version": "1.1.3"`. Restart Home Assistant.
 
 The repository is spelled **whirpool**. The Home Assistant folder and domain are spelled **whirlpool**.
 
@@ -44,11 +64,11 @@ Device support varies by model and account. Air conditioners must be discoverabl
 
 ## Air conditioner entities
 
-A fully supported AC exposes 11 entities. The first five provide climate control, measurements and diagnostics. The remaining six depend on settings reported by the appliance.
+A fully supported AC exposes 11 entities. The first five provide climate control, measurements and diagnostics. The remaining six depend on the model and settings reported by the appliance.
 
 | Entity | What it does |
 | --- | --- |
-| Climate | Power, Cool, Heat, Fan only, fan speed, horizontal swing and a temperature target of 16–30 °C in 1 °C steps. Auto appears with 6th Sense. |
+| Climate | Power and the supported subset of Cool, Heat, Fan only, Auto, fan speeds and horizontal swing. Manual targets use 16–30 °C in 1 °C steps. |
 | Current temperature | Independent temperature measurement for history and statistics. |
 | Current humidity | Independent relative humidity measurement in percent. |
 | Connection | Shows whether the AC is online and the integration has fresh data. An AC can be off and connected. |
@@ -64,7 +84,7 @@ Check the appliance app after trying a new control. A successful request means t
 
 ## Set heating and temperature together
 
-Replace `climate.example` with the AC entity ID. This action can turn on the AC.
+To leave 6th Sense and set a temperature, request Heat or Cool and the target together. Replace `climate.example` with your entity ID. This action can turn on the AC.
 
 ```yaml
 action: climate.set_temperature
@@ -75,7 +95,7 @@ data:
   hvac_mode: heat
 ```
 
-Whirlpool Native sends the mode first, then the target. For an AC that is off, it requests power only after the Whirlpool SDK reports success for both settings. Omit `hvac_mode` to change the target without changing power.
+Whirlpool Native sends the mode first, then the target. For an AC that is off, it requests power only after the Whirlpool SDK reports success for both settings. In a manual mode, omit `hvac_mode` to change the target without changing power. In Auto, omit the temperature when turning the AC off.
 
 If the mode succeeds but the temperature request fails, Home Assistant reports the failure. Starting with 1.1.2, Whirlpool Native also requests an update so you can see which settings took effect.
 
@@ -116,9 +136,13 @@ tap_action:
 
 ## AWS identity checks since 1.1.1
 
-Some EU accounts receive an HTTP 401 during an optional AWS identity check even when their AC is working. Version 1.1.1 records this specific case as `optional_identity_401` in diagnostics and at debug level. It avoids two error messages for the same response. A rejected primary login still prompts for reauthentication during setup.
+Some EU accounts receive an HTTP 401 during an optional AWS identity check even when their AC is working. Since 1.1.1, Whirlpool Native records this specific case as `optional_identity_401` in diagnostics and at debug level. It avoids two error messages for the same response. A rejected primary login still prompts for reauthentication during setup.
 
 See [diagnostics and troubleshooting](DIAGNOSTICS.md) for the exact conditions, connection timing and reporting instructions. For problems with this custom integration, [open an issue here](https://github.com/Kosztyk/whirpool/issues).
+
+## Testing
+
+The [validation report](VALIDATION.md) covers 207 automated tests and 11 subtests, plus a read-only upgrade check on an SPIW312A2WF. The live check found the same 11 entity IDs after the restart. Physical Turbo and Eco commands were not exercised during the upgrade check.
 
 ## Credits and licensing
 

@@ -26,7 +26,7 @@ class AirconEntity(WhirlpoolEntity):
     def available(self) -> bool:
         return self.always_available or (
             self.ac.connected
-            and (self.feature is None or self.feature in self.ac.controls)
+            and (self.feature is None or self.ac.feature_available(self.feature))
         )
 
     async def async_added_to_hass(self) -> None:
@@ -48,7 +48,7 @@ def add_when_supported(
 
     @callback
     def discover() -> None:
-        available = pending.intersection(ac.controls)
+        available = pending.intersection(ac.discovered)
         if available:
             pending.difference_update(available)
             add([factory(ac, key) for key in sorted(available)])

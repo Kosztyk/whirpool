@@ -338,6 +338,15 @@
     },
     "not_connected": {
       "message": "The appliance is offline. Try again after it reconnects."
+    },
+    "sixth_sense_temperature": {
+      "message": "6th Sense controls the temperature automatically. Select a manual mode to set a temperature."
+    },
+    "humidity_requires_auto": {
+      "message": "Turn on the air conditioner, select 6th Sense and wait for confirmation before setting humidity."
+    },
+    "eco_mode_restricted": {
+      "message": "The selected mode is unknown or does not allow Eco. Select a supported mode and wait for the appliance to confirm it."
     }
   },
   "issues": {

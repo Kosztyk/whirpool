@@ -4,6 +4,7 @@ Run from the source root with Python 3.14 and the project's test dependencies:
     python -m pytest -q tests/test_homeassistant.py
 """
 
+import json
 import logging
 import socket
 from collections.abc import AsyncIterator
@@ -156,6 +157,9 @@ def cloud(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch):
         Auth, "get_access_token", Mock(return_value="private-test-token")
     )
     monkeypatch.setattr(whirlpool.AppliancesManager, "connect", _connect)
+    monkeypatch.setattr(
+        whirlpool, "download_profiles", AsyncMock(return_value=({}, "missing"))
+    )
     disconnect = AsyncMock()
     monkeypatch.setattr(whirlpool.AppliancesManager, "disconnect", disconnect)
     send = AsyncMock(return_value=True)
@@ -261,7 +265,7 @@ async def test_real_ha_upgrade(
     await hass.async_block_till_done()
     assert float(hass.states.get(TEMP).state) == 24.5
     assert float(hass.states.get(HUMIDITY).state) == 53
-    assert hass.states.get(CLIMATE).attributes["temperature"] == 23
+    assert hass.states.get(CLIMATE).attributes.get("temperature") is None
     assert hass.states.get(controls["eco"]).state == "on"
     assert hass.states.get(CLIMATE).state == "auto"
     assert hass.states.get(controls["sixth_sense"]).state == "on"
@@ -470,7 +474,6 @@ async def test_optional_aws_identity_401_on_ha_reload(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A healthy EU AC survives AWS discovery refusing identity on both setups."""
-    import json
     from contextlib import asynccontextmanager
 
     from whirlpool.awsiot.auth import WHIRLPOOL_COGNITO_URL
@@ -518,7 +521,15 @@ async def test_optional_aws_identity_401_on_ha_reload(
             await check(response)
         yield response
 
-    session = Mock(get=get)
+    @asynccontextmanager
+    async def post(url, **kwargs):
+        requests.append(url)
+        assert url == f"{backend.base_url}/api/v2/DeviceDataModel"
+        assert kwargs["json"] == {"saIdList": [SAID]}
+        assert kwargs["allow_redirects"] is False
+        yield Mock(status=404)
+
+    session = Mock(get=get, post=post)
     monkeypatch.setattr(whirlpool, "async_get_clientsession", lambda _: session)
     login = AsyncMock(
         return_value={
@@ -561,6 +572,10 @@ async def test_optional_aws_identity_401_on_ha_reload(
         assert float(hass.states.get(HUMIDITY).state) == 50
         diagnostics = await async_get_config_entry_diagnostics(hass, entry)
         assert diagnostics["aircons"][0]["connected"] is True
+        assert (
+            diagnostics["aircons"][0]["capabilities"]["download_status"] == "http_404"
+        )
+        assert diagnostics["connection"]["authentication"]["signed_in"]
         assert diagnostics["discovery"]["aws_status"] == "optional_identity_401"
         for private in ("private-test-token", "private-error-body", SAID):
             assert private not in json.dumps(diagnostics)
@@ -571,7 +586,7 @@ async def test_optional_aws_identity_401_on_ha_reload(
             if record.name.startswith(("whirlpool.", "custom_components.whirlpool"))
             and record.levelno >= logging.WARNING
         ]
-    session.post.assert_not_called()
+    assert requests.count(f"{backend.base_url}/api/v2/DeviceDataModel") == 2
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -727,4 +742,374 @@ async def test_combined_partial_readback(
     ]
     assert hass.states.get(CLIMATE).state == "heat"
     assert hass.states.get(CLIMATE).attributes["temperature"] == 22
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_profile_switch_services_and_auto_guards(hass, cloud, monkeypatch):
+    """Use Home Assistant service routing and the real SDK's serialized request."""
+    from custom_components import whirlpool
+    from custom_components.whirlpool.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+    from custom_components.whirlpool.profile import AirconProfile
+
+    send, _ = cloud
+    profile = AirconProfile(
+        controls=frozenset({"turbo", "eco", "quiet", "display", "swing"}),
+        eco_disables_turbo=True,
+        turbo_disables_eco=True,
+        eco_disabled_modes=frozenset({"2", "4"}),
+        humidity_visible=False,
+    )
+    lookup = AsyncMock(return_value=({SAID: profile}, "available"))
+    monkeypatch.setattr(whirlpool, "download_profiles", lookup)
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    assert lookup.await_args.args[-1] == [SAID]
+    lookup.assert_awaited_once()
+    registry = er.async_get(hass)
+    controls = {
+        item.translation_key: item.entity_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+    async def service(entity_id, service, **kw):
+        await hass.services.async_call(
+            entity_id.split(".")[0],
+            service,
+            {"entity_id": entity_id, **kw},
+            blocking=True,
+        )
+
+    send.assert_not_awaited()
+    await service(controls["turbo"], "turn_on")
+    send.assert_awaited_once_with(
+        {"Cavity_OpSetTurboMode": "1", "Sys_OpSetEcoModeEnabled": "0"}
+    )
+    await service(controls["eco"], "turn_on")
+    send.assert_awaited_with(
+        {"Cavity_OpSetTurboMode": "0", "Sys_OpSetEcoModeEnabled": "1"}
+    )
+    unit = entry.runtime_data.manager.aircons[0]
+    unit.update_attributes({"Cavity_OpSetMode": "4", "Cavity_OpStatusMode": "7"}, 1)
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == "auto"
+    assert hass.states.get(CLIMATE).attributes.get("temperature") is None
+    send.reset_mock()
+    with pytest.raises(ServiceValidationError) as err:
+        await service(controls["eco"], "turn_on")
+    assert err.value.translation_key == "eco_mode_restricted"
+    for kw in [{}, {"hvac_mode": "auto"}, {"hvac_mode": "off"}]:
+        with pytest.raises(ServiceValidationError) as err:
+            await service(CLIMATE, "set_temperature", temperature=25, **kw)
+        assert err.value.translation_key == "sixth_sense_temperature"
+    send.assert_not_awaited()
+    await service(CLIMATE, "set_temperature", temperature=23, hvac_mode="heat")
+    assert send.await_args_list == [
+        call({"Cavity_OpSetMode": "3"}),
+        call({"Sys_OpSetTargetTemp": "230"}),
+    ]
+    info = (await async_get_config_entry_diagnostics(hass, entry))["aircons"][0]
+    assert info["capabilities"]["source"] == "cloud"
+    assert info["target_humidity"]["model_control_visible"] is False
+    assert info["target_humidity"]["physical_support"] == "unverified"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_unknown_switch_states_survive_reload(hass, cloud, monkeypatch):
+    """Missing snapshots after a reload retain the same registry IDs and state semantics."""
+    from custom_components import whirlpool
+    from custom_components.whirlpool.ac import SWITCH_KEYS
+
+    send, _ = cloud
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+
+    def switch_ids():
+        return {
+            r.entity_id: r.id
+            for r in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if r.domain == "switch"
+        }
+
+    initial = switch_ids()
+    assert len(initial) == 5
+    expected = {e: hass.states.get(e).state for e in initial}
+    assert sorted(expected.values()) == ["off", "off", "off", "off", "on"]
+
+    async def missing_switches(manager):
+        await _connect(manager)
+        attrs = manager.aircons[0]._data_dict["attributes"]
+        for field in SWITCH_KEYS.values():
+            attrs.pop(field, None)
+        for key in [
+            "Cavity_OpSetFanSpeed",
+            "Cavity_OpSetHorzLouverSwing",
+            "Sys_OpSetPowerOn",
+        ]:
+            attrs.pop(key, None)
+        return True
+
+    monkeypatch.setattr(whirlpool.AppliancesManager, "connect", missing_switches)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert switch_ids() == initial
+    assert all(hass.states.get(e).state == "unknown" for e in initial)
+    assert hass.states.get(CLIMATE).attributes.get("swing_mode") is None
+    assert hass.states.get(CLIMATE).attributes.get("fan_mode") is None
+    ac = entry.runtime_data.manager.aircons[0]
+    manager = entry.runtime_data.manager._http_appliances_manager
+    manager._event_socket_callback(
+        json.dumps(
+            {
+                "said": SAID,
+                "timestamp": 1,
+                "attributeMap": {
+                    "Sys_OpSetPowerOn": "1",
+                    "Cavity_OpSetMode": "4",
+                    "Sys_DisplaySetBrightness": "4",
+                    "Cavity_OpSetFanSpeed": "4",
+                    "Cavity_OpSetHorzLouverSwing": "1",
+                    "not_a_setting": "1",
+                },
+            }
+        )
+    )
+    await hass.async_block_till_done()
+    display = registry.async_get_entity_id("switch", DOMAIN, SAID + "-display")
+    assert hass.states.get(display).state == "on"
+    climate = hass.states.get(CLIMATE)
+    assert climate.state == "auto"
+    assert climate.attributes.get("temperature") is None
+    assert climate.attributes["fan_mode"] == "medium"
+    assert climate.attributes["swing_mode"] == "horizontal"
+    assert "not_a_setting" not in ac.get_raw_data()["attributes"]
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"entity_id": CLIMATE, "temperature": 23},
+            blocking=True,
+        )
+    assert err.value.translation_key == "sixth_sense_temperature"
+    for entity, action, params in [
+        (display, "turn_off", {}),
+        (CLIMATE, "turn_off", {}),
+        (CLIMATE, "set_hvac_mode", {"hvac_mode": "cool"}),
+        (CLIMATE, "set_fan_mode", {"fan_mode": "low"}),
+        (CLIMATE, "set_swing_mode", {"swing_mode": "off"}),
+    ]:
+        with pytest.raises(ServiceValidationError) as err:
+            await hass.services.async_call(
+                entity.split(".")[0],
+                action,
+                {"entity_id": entity, **params},
+                blocking=True,
+            )
+        assert err.value.translation_key == "unsupported_capability"
+    ac.update_attributes({"Online": "0"}, 1)
+    await hass.async_block_till_done()
+    assert all(hass.states.get(e).state == "unavailable" for e in initial)
+    ac._data_dict = {"attributes": {k: {"value": v} for k, v in ATTRIBUTES.items()}}
+    ac.update_attributes({"Online": "1"}, 2)
+    await hass.async_block_till_done()
+    assert switch_ids() == initial
+    assert {e: hass.states.get(e).state for e in initial} == expected
+    send.assert_not_awaited()
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": display}, blocking=True
+    )
+    send.assert_awaited_once_with({"Sys_DisplaySetBrightness": "0"})
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_push_cannot_authorize_paired_peer(hass, cloud, monkeypatch):
+    """Unconfirmed or read-only attributes cannot become writable by push."""
+    from custom_components import whirlpool
+    from custom_components.whirlpool.profile import AirconProfile
+
+    async def missing_peer(manager):
+        await _connect(manager)
+        attrs = manager.aircons[0]._data_dict["attributes"]
+        del attrs["Sys_OpSetEcoModeEnabled"]
+        attrs["Sys_OpSetQuietModeEnabled"]["readOnly"] = True
+        return True
+
+    profile = AirconProfile(turbo_disables_eco=True)
+    monkeypatch.setattr(whirlpool.AppliancesManager, "connect", missing_peer)
+    monkeypatch.setattr(
+        whirlpool,
+        "download_profiles",
+        AsyncMock(return_value=({SAID: profile}, "available")),
+    )
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    manager = entry.runtime_data.manager._http_appliances_manager
+    manager._event_socket_callback(
+        json.dumps(
+            {
+                "said": SAID,
+                "timestamp": 1,
+                "attributeMap": {
+                    "Sys_OpSetEcoModeEnabled": "1",
+                    "Sys_OpSetQuietModeEnabled": "1",
+                },
+            }
+        )
+    )
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    for key in ["eco", "quiet"]:
+        assert registry.async_get_entity_id("switch", DOMAIN, f"{SAID}-{key}") is None
+    turbo = registry.async_get_entity_id("switch", DOMAIN, SAID + "-turbo")
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": turbo}, blocking=True
+        )
+    assert err.value.translation_key == "unsupported_capability"
+    cloud[0].assert_not_awaited()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_partial_websocket_message_clears_only_explicit_nulls(hass, cloud):
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    manager = entry.runtime_data.manager._http_appliances_manager
+    registry = er.async_get(hass)
+    display = registry.async_get_entity_id("switch", DOMAIN, SAID + "-display")
+    turbo = registry.async_get_entity_id("switch", DOMAIN, SAID + "-turbo")
+    assert hass.states.get(display).state == "on"
+
+    async def push(changes, stamp):
+        manager._event_socket_callback(
+            json.dumps({"said": SAID, "attributeMap": changes, "timestamp": stamp})
+        )
+        await hass.async_block_till_done()
+
+    await push(
+        {
+            "Sys_DisplaySetBrightness": None,
+            "Cavity_OpSetFanSpeed": None,
+            "Cavity_OpSetHorzLouverSwing": None,
+            "Sys_OpSetTargetHumidity": None,
+            "Sys_OpStatusDisplayHumidity": None,
+        },
+        10,
+    )
+    assert hass.states.get(display).state == "unknown"
+    assert hass.states.get(turbo).state == "off"
+    assert hass.states.get(CLIMATE).state == "cool"
+    assert hass.states.get(CLIMATE).attributes.get("fan_mode") is None
+    assert hass.states.get(CLIMATE).attributes.get("swing_mode") is None
+    assert hass.states.get(CLIMATE).attributes.get("humidity") is None
+    assert hass.states.get(HUMIDITY).state == "unknown"
+    await push(
+        {
+            "Sys_OpSetPowerOn": None,
+            "Sys_DisplaySetBrightness": "0",
+            "Cavity_OpSetFanSpeed": "4",
+            "Cavity_OpSetHorzLouverSwing": "1",
+            "Sys_OpSetTargetHumidity": "55",
+            "Sys_OpStatusDisplayHumidity": "45",
+        },
+        11,
+    )
+    assert hass.states.get(CLIMATE).state == "unknown"
+    assert hass.states.get(display).state == "off"
+    assert hass.states.get(CLIMATE).attributes["fan_mode"] == "medium"
+    assert hass.states.get(CLIMATE).attributes["swing_mode"] == "horizontal"
+    assert hass.states.get(CLIMATE).attributes["humidity"] == 55
+    assert float(hass.states.get(HUMIDITY).state) == 45
+    cloud[0].assert_not_awaited()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_spiw312_humidity_auto_remote_feedback_and_both_services(
+    hass, cloud, monkeypatch
+):
+    """Preserve the target entity across operating modes and reject unsafe writes."""
+    from custom_components import whirlpool
+
+    async def connect_model(manager):
+        await _connect(manager)
+        info = manager.aircons[0].appliance_info
+        info.model_number = "SPIW312A2WF"
+        info.raw_info["DATA_MODEL_KEY"] = "DDM_AIRCONDITIONER_AIRCONNECT_EMEA_V1"
+        return True
+
+    monkeypatch.setattr(whirlpool.AppliancesManager, "connect", connect_model)
+    send, _ = cloud
+    entry, _, _ = await _seed_registry(hass)
+    assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done()
+    state = entry.runtime_data.aircons[0]
+    unit = state.appliance
+    registry = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+    assert len(entries) == 11
+    number = next(
+        e.entity_id for e in entries if e.translation_key == "target_humidity"
+    )
+    identity = registry.async_get(number).id
+
+    def supports_target():
+        return bool(
+            hass.states.get(CLIMATE).attributes["supported_features"]
+            & ClimateEntityFeature.TARGET_HUMIDITY
+        )
+
+    async def set_number(value):
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": number, "value": value}, blocking=True
+        )
+
+    assert not supports_target()
+    assert float(hass.states.get(number).state) == 50
+    with pytest.raises(ServiceValidationError) as err:
+        await set_number(55)
+    assert err.value.translation_key == "humidity_requires_auto"
+    send.assert_not_awaited()
+    unit.update_attributes({"Cavity_OpSetMode": "4"}, 1)
+    await hass.async_block_till_done()
+    assert supports_target()
+    assert hass.states.get(CLIMATE).state == "auto"
+    assert hass.states.get(CLIMATE).attributes.get("temperature") is None
+    for i, target in enumerate([45, 50, 55, 50, 55], 2):
+        unit.update_attributes({"Sys_OpSetTargetHumidity": str(target)}, i)
+        await hass.async_block_till_done()
+        assert float(hass.states.get(number).state) == target
+        assert hass.states.get(CLIMATE).attributes["humidity"] == target
+        assert float(hass.states.get(HUMIDITY).state) == 50
+    send.assert_not_awaited()
+    await set_number(50)
+    assert float(hass.states.get(number).state) == 55
+    unit.update_attributes({"Sys_OpSetTargetHumidity": "50"}, 7)
+    await hass.services.async_call(
+        "climate", "set_humidity", {"entity_id": CLIMATE, "humidity": 55}, blocking=True
+    )
+    assert send.await_args_list == [
+        call({"Sys_OpSetTargetHumidity": "50"}),
+        call({"Sys_OpSetTargetHumidity": "55"}),
+    ]
+    assert state.humidity_diagnostics["writable_now"]
+    unit.update_attributes(
+        {"Sys_OpSetTargetHumidity": "55", "Cavity_OpSetMode": "3"}, 8
+    )
+    await hass.async_block_till_done()
+    assert not supports_target()
+    assert float(hass.states.get(number).state) == 55
+    assert registry.async_get(number).id == identity
+    with pytest.raises(ServiceValidationError):
+        await set_number(50)
+    assert send.await_count == 2
     assert await hass.config_entries.async_unload(entry.entry_id)

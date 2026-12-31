@@ -338,6 +338,15 @@
     },
     "not_connected": {
       "message": "Aparatul este deconectat. Încearcă din nou după reconectare."
+    },
+    "sixth_sense_temperature": {
+      "message": "6th Sense reglează automat temperatura. Selectați un mod manual înainte de a seta temperatura."
+    },
+    "humidity_requires_auto": {
+      "message": "Porniți aparatul, selectați 6th Sense și așteptați confirmarea înainte de a seta umiditatea."
+    },
+    "eco_mode_restricted": {
+      "message": "Modul curent nu permite Eco sau este necunoscut. Selectați un mod compatibil și așteptați confirmarea aparatului."
     }
   },
   "issues": {

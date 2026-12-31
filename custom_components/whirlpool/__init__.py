@@ -8,14 +8,15 @@ from homeassistant.const import CONF_PASSWORD, CONF_REGION, CONF_USERNAME, Platf
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from whirlpool.auth import AccountLockedError as WhirlpoolAccountLocked
-from whirlpool.auth import Auth
 from whirlpool.backendselector import BackendSelector
 
-from .ac import AirconState
+from .ac import SWITCH_KEYS, AirconState
 from .appliances_manager import AppliancesManager
+from .auth_health import TrackedAuth as Auth
 from .const import (
     AWS_DEVICES_SEEN,
     BRANDS_CONF_MAP,
@@ -23,6 +24,7 @@ from .const import (
     DOMAIN,
     REGIONS_CONF_MAP,
 )
+from .profile import download_profiles
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -100,8 +102,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: WhirlpoolConfigEntry) ->
                 translation_domain=DOMAIN, translation_key="account_locked"
             ) from err
 
-        for appliance in runtime.manager.aircons:
-            state = AirconState(hass, appliance)
+        aircons = runtime.manager.aircons
+        profiles, status = await download_profiles(
+            session, selector, auth, [appliance.said for appliance in aircons]
+        )
+        for appliance in aircons:
+            # A temporary missing sample on a reload must not orphan a switch.
+            registry = er.async_get(hass)
+            existing = {
+                key
+                for key in SWITCH_KEYS
+                if registry.async_get_entity_id(
+                    "switch", DOMAIN, f"{appliance.said}-{key}"
+                )
+            }
+            state = AirconState(
+                hass,
+                appliance,
+                profile=profiles.get(appliance.said),
+                profile_status=status,
+                registered_switches=existing,
+            )
             runtime.aircons.append(state)
             state.start()
         entry.runtime_data = runtime

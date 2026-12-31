@@ -1,6 +1,6 @@
-# Upgrading to Whirlpool Native 1.1.2
+# Upgrading to Whirlpool Native 1.1.3
 
-This guide covers existing installations of the custom Whirlpool integration, including 1.0.0, 1.0.1, 1.1.0 and 1.1.1. For a first installation, follow the [setup instructions](https://github.com/Kosztyk/whirpool#installation).
+This guide covers existing installations of the custom Whirlpool integration, including 1.0.0, 1.0.1, 1.1.0, 1.1.1 and 1.1.2. For a first installation, follow the [setup instructions](https://github.com/Kosztyk/whirpool#installation).
 
 ## Before you start
 
@@ -12,10 +12,10 @@ This guide covers existing installations of the custom Whirlpool integration, in
 
 Use the same installation method you normally use.
 
-- **HACS** — Open the repository and select **Download** or **Redownload**. Choose version 1.1.2. If it is missing, refresh the repository or use the manual instructions below.
+- **HACS** — Open the repository and select **Download** or **Redownload**. Choose version 1.1.3. If it is missing, refresh the repository or use the manual instructions below.
 - **Manual** — Unpack the source or install ZIP in a temporary directory. A GitHub source ZIP contains an outer project folder. Locate `custom_components/whirlpool` inside it and replace the old `whirlpool` directory with that entire folder. Leave other custom components in place.
 
-Confirm that `/config/custom_components/whirlpool/manifest.json` shows domain `whirlpool` and version `1.1.2`. Restart Home Assistant Core once. Home Assistant manages `whirlpool-sixth-sense==2.2.0` automatically.
+Confirm that `/config/custom_components/whirlpool/manifest.json` shows domain `whirlpool` and version `1.1.3`. Restart Home Assistant Core once. Home Assistant manages `whirlpool-sixth-sense==2.2.0` automatically.
 
 **Keep the existing Whirlpool entry in Settings → Devices & services.** Removing and recreating the entry can break entity associations. The domain also overrides the bundled Whirlpool Appliances integration.
 
@@ -32,6 +32,13 @@ The appliance identifier (SAID) and these unique IDs let Home Assistant reuse th
 | Current humidity | `<SAID>-current_humidity` | % |
 
 These are internal identifiers. Use your existing **entity IDs** in dashboard cards and automations. Recorder continues the existing sensor series when those IDs stay the same and recording is enabled. Installing this integration does not create historical readings for a sensor you did not have before.
+
+## Review automations before upgrading
+
+- If an automation responds to **Off**, check the exact state. Missing data can now produce **Unknown**. An offline or stale AC remains **Unavailable**.
+- In 6th Sense, manual temperature requests are blocked. To switch to Heat or Cool and set a target, use the [combined action](#set-heating-and-temperature-together). To turn off the AC in Auto, omit the temperature.
+- On a model with paired Turbo and Eco settings, enabling one clears the other. The SPIW312A2WF AirConnect EMEA V1 profile blocks Eco in Fan only and 6th Sense.
+- On the SPIW312A2WF, wait for the AC to report power on and Auto before requesting target humidity. The target number can remain readable while writes are blocked.
 
 ## Verify the upgrade
 
@@ -59,8 +66,12 @@ Whirlpool Native sends the mode first, then the target. For an AC that is off, i
 
 If the mode succeeds but the temperature request fails, Home Assistant reports the failure. Starting with 1.1.2, Whirlpool Native also requests an update so you can see which settings took effect.
 
+## Check model and connection details
+
+Download diagnostics from the account entry's menu. Under `data.aircons[0].capabilities`, check the profile source, mode list, pairing flags and Eco restrictions. Under `data.aircons[0].target_humidity`, check `writable_now`, `limits_source` and the last request. The connection section separates login, renewal, HTTP refresh and WebSocket status. A successful cloud readback alone cannot confirm physical operation.
+
 ## Rollback
 
 Restore the previous integration folder or redownload the previous version in HACS, then restart Core. Keep the account entry and entity registry in place. If you originally used only the bundled integration, move the custom `whirlpool` folder out of `custom_components` and restart Core.
 
-Returning to 1.1.0 restores its AWS logging behavior. Older versions and the bundled integration may lack some of the new entities. Recheck dashboard cards and automations that use them.
+Returning to 1.1.2 restores its previous handling of missing readings and single-setting commands. Returning to 1.1.0 also restores its AWS logging behavior. Older versions and the bundled integration may lack some of the new entities. Recheck dashboard cards and automations that use them.

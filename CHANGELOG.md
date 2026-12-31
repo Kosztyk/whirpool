@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.1.3](https://github.com/Kosztyk/whirpool/releases/tag/v1.1.3) — 31 December 2026
+
+### Added
+
+- Look up AC model capabilities once per setup or reload. Combine the model's modes, fan speeds, swing and optional controls with live permissions. Keep discovery available when the profile cannot be downloaded. Use built-in defaults only for the matching SPIW312A2WF and AirConnect EMEA V1 profile.
+- Report login, token renewal, HTTP refresh and WebSocket failures separately, including reconnect counts, recovery times and keepalive status. Include the capability source, paired commands, restricted Eco modes and humidity readback in diagnostics.
+- Add English and Romanian explanations for commands blocked by 6th Sense and Eco mode restrictions.
+
+### Changed
+
+- On compatible models, enabling Turbo clears Eco in the same request and enabling Eco clears Turbo. Disabling either changes just its own setting. Reject a required pair if the companion setting cannot be written.
+- On the SPIW312A2WF AirConnect EMEA V1 profile, block Eco in Fan only and 6th Sense. If a restricted model has no reliable mode reading, wait for confirmation before enabling Eco.
+- Hide the manual temperature target in 6th Sense. Block Auto with a target and incompatible setpoint changes while Auto is selected or pending. A combined Heat or Cool action can still leave Auto and set a temperature.
+- Require confirmed power and 6th Sense for target humidity writes on the SPIW312A2WF. Keep the existing target number readable when a valid value is reported. The climate control and number share validation and a follow-up read.
+
+### Fixed
+
+- Preserve unknown power, fan, swing, display and switch readings. Keep explicit Off distinct from missing data. Retain known switch identities across reloads, clear explicit nulls and preserve unrelated values in partial updates.
+- Recover omitted settings from later push events without granting write permission on the strength of a push alone. Respect explicit read-only metadata, including incomplete profiles.
+- Stop subsequent actions after a refused or timed-out AC command, even when Whirlpool returns HTTP 200. A rejected setting cannot trigger the final power-on. Previously accepted steps still receive a follow-up read.
+
+### Upgrade and validation
+
+- Keep the existing Whirlpool entry, entity IDs and SDK 2.2.0. Review automations that send a temperature in Auto, enable Eco or set target humidity outside 6th Sense.
+- All 207 tests and 11 subtests passed on Home Assistant Core 2026.12.4 and 2027.1.0.dev0. A live upgrade preserved all 11 AC entity IDs on one SPIW312A2WF. The paired Turbo/Eco commands were tested with simulated responses.
+
+[Upgrade and rollback](custom_components/whirlpool/UPGRADE.md) · [Validation](VALIDATION.md) · [Compare changes](https://github.com/Kosztyk/whirpool/compare/v1.1.2...v1.1.3)
+
 ## 1.1.2 — 30 December 2026
 
 - Refresh the AC state when a combined `climate.set_temperature` action succeeds only in part. For example, if the mode succeeds and the target fails, Home Assistant reports the failure and requests the latest settings.

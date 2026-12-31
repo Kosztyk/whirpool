@@ -54,26 +54,50 @@ The integration listens for push updates. It also waits five minutes between rou
 
 An explicit offline report takes effect immediately. After 12 minutes without valid data, the AC is marked stale, **Connection** turns off and normal controls and measurements become unavailable. A fresh online report restores them.
 
+The following counters and times apply to the current account entry since setup or reload. Timestamps use UTC. A past failure can remain visible after recovery. Check `consecutive_failures` and `last_recovery_utc` before treating it as an ongoing outage.
+
+| Field in `data.connection` | What to check |
+| --- | --- |
+| `authentication.signed_in` | Whether the primary access token is present and valid |
+| `authentication.login` and `authentication.renewal` | Initial login and later token refresh outcomes, tracked separately from AWS identity |
+| `http_refresh` | Success and failure counts for refresh rounds, including partial failures |
+| `websocket` | Whether the socket is open, reconnect count, last event time and recent failures |
+| `keepalive_running` | Whether periodic HTTP refresh is active |
+
+A WebSocket can reconnect while successful HTTP refreshes keep the AC available. If updates stop, compare the last event time with `http_refresh.last_success_utc` and the AC's own communication time.
+
 ## Missing controls
 
-Check `aircons[].controls` for `available`, `missing` or `invalid_or_read_only`. The last status can indicate an unrecognized value, read-only access or an incompatible set of allowed values. Discovery sends no control commands. A control can appear after a later refresh and become unavailable if the setting disappears.
+Check `aircons[].capabilities` for `source`, `download_status`, supported modes and fan speeds, swing support, pairing flags and `eco_disabled_modes`. On setup or reload, the integration makes at most one optional five-second request to Whirlpool for the account's AC profiles. The request sends appliance identifiers to the configured Whirlpool backend. Discovery sends no appliance commands.
+
+The source can be `cloud`, `cloud_with_model_defaults`, `matched_model` or `live_attributes`. Only the SPIW312A2WF with the AirConnect EMEA V1 model key uses the built-in profile. The integration checks live settings and write permissions even when it recognizes the model.
+
+`aircons[].controls` reports `available`, `unknown`, `missing` or `invalid_or_read_only`. A known switch with a missing reading can show **Unknown**. A push can restore a reading while write access still awaits a complete snapshot. A setting reported as available can still be restricted by mode.
 
 | Control | Whirlpool setting | Behavior |
 | --- | --- | --- |
 | 6th Sense | `Cavity_OpSetMode` | Mode 4 is automatic. If the cloud omits allowed modes, support is inferred from a recognized mode and the SDK mapping. |
-| Turbo | `Cavity_OpSetTurboMode` | On or off |
-| Eco | `Sys_OpSetEcoModeEnabled` | On or off |
+| Turbo | `Cavity_OpSetTurboMode` | Can clear Eco on enable when the profile requires it. |
+| Eco | `Sys_OpSetEcoModeEnabled` | Can clear Turbo on enable. Codes 2 and 4 mean Fan only and 6th Sense on the supported AirConnect profile. |
 | Quiet | `Sys_OpSetQuietModeEnabled` | On or off |
 | Display | `Sys_DisplaySetBrightness` | Level 4 for on and level 0 for off |
 | Target humidity | `Sys_OpSetTargetHumidity` | Uses the reported bounds and step. Defaults to 30–99% in steps of 1% when limits are absent. |
 
 The **6th Sense** switch changes mode without a separate power command. Turning it off requests the last observed manual mode for this session or a known current manual mode. If neither is available, choose a manual climate mode directly. Selecting **Auto** on the climate entity may power on the unit.
 
+A standalone temperature request is blocked while Auto is selected or pending. Use a manual mode and a temperature in a single action to leave Auto. If Eco is unavailable in the selected mode, choose a supported mode and wait for confirmation. A blocked request does not clear Turbo.
+
+## Target humidity
+
 The **Target humidity** number and `climate.set_humidity` share the same validation. Check `humidity_range_and_step` for minimum, maximum and step. A missing, zero, invalid or read-only target disables humidity control.
+
+On the SPIW312A2WF the model can hide the app control while the appliance still supplies a writable target. Wait for power and 6th Sense to be confirmed. In `aircons[].target_humidity`, check `requires_sixth_sense`, `writable_now`, `reported_percent` and `limits_source`. A value of `includes_ha_defaults` means the displayed bounds include Home Assistant defaults. They do not establish the appliance's full physical range.
+
+`last_request` records the most recent request in this session. Its `readback` can be `not_accepted`, `pending`, `matches`, `differs` or `unknown`. Compare the previous and requested percentages with the follow-up reading. A matching cloud value alone cannot confirm physical regulation. The `physical_support` field describes prior testing on that model.
 
 ## Commands and support
 
-When the Whirlpool SDK reports a failure, Whirlpool Native stops the remaining steps and reports the failure to Home Assistant. Earlier changes can still take effect. For example, heating may be active even if the temperature request failed.
+An AC command can return HTTP 200 with a refusal, timeout or unknown status in the response. The integration treats an explicit status other than `00` as a failure. When the Whirlpool SDK reports a failure, Whirlpool Native stops the remaining steps and reports the failure to Home Assistant. Earlier changes can still take effect. For example, heating may be active even if the temperature request failed.
 
 If the SDK reported success for any step, Whirlpool Native schedules a state update after three seconds, including after a partial failure. Rapid changes share the final read. The integration adds no write retries. Check the reported settings in Home Assistant and the appliance app.
 

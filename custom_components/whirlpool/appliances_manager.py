@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -16,15 +18,32 @@ from whirlpool.appliancesmanager import AppliancesManager as SdkAppliancesManage
 from whirlpool.auth import AccountLockedError, Auth
 from whirlpool.awsiot.auth import WHIRLPOOL_COGNITO_URL
 from whirlpool.backendselector import BackendSelector, Region
-from whirlpool.httpapi.aircon import Aircon
+from whirlpool.httpapi.aircon import (
+    ATTR_DISPLAY_HUMID,
+    SETTING_FAN_SPEED,
+    SETTING_HORZ_LOUVER_SWING,
+    SETTING_HUMIDITY,
+    SETTING_POWER,
+    Aircon,
+)
 from whirlpool.httpapi.appliance import ATTR_ONLINE
 from whirlpool.httpapi.appliancesmanager import KEEPALIVE_INTERVAL_SECONDS
 from whirlpool.httpapi.appliancesmanager import (
     AppliancesManager as HttpAppliancesManager,
 )
 
+from .ac import PUSH_ONLY, SWITCH_KEYS
+from .auth_health import Health, ObservedSession, TrackedAuth, failure_reason
+
 _LOGGER = logging.getLogger(__name__)
 _REQUEST_TIMEOUT = 30
+_AC_NULLABLE = {
+    SETTING_POWER,
+    SETTING_FAN_SPEED,
+    SETTING_HORZ_LOUVER_SWING,
+    *SWITCH_KEYS.values(),
+}
+_CLEAR_ON_NULL = _AC_NULLABLE | {SETTING_HUMIDITY, ATTR_DISPLAY_HUMID}
 
 
 class _IdentityRejected(Exception):
@@ -116,6 +135,21 @@ class _HttpManager(HttpAppliancesManager):
     owned_count = 0
     shared_count = 0
 
+    def __init__(
+        self,
+        backend_selector: BackendSelector,
+        auth: Auth,
+        session: ClientSession,
+        appliances_update_callback: Callable[[], None],
+    ) -> None:
+        self.observed_session = ObservedSession(
+            session, lambda said: isinstance(self.all_appliances.get(said), Aircon)
+        )
+        self.refresh = Health()
+        super().__init__(
+            backend_selector, auth, self.observed_session, appliances_update_callback
+        )
+
     async def _inventory(
         self, account_id: str, *, shared: bool
     ) -> tuple[SharedAppliancesStatus, list[dict[str, Any]]]:
@@ -179,11 +213,16 @@ class _HttpManager(HttpAppliancesManager):
         return self.owned_status != SharedAppliancesStatus.ERROR or bool(shared)
 
     async def _fetch_all_data(self) -> None:
-        """Isolate a slow or unreachable appliance from its siblings."""
+        """Count whole refresh cycles so one healthy device cannot mask an outage."""
+        failed = None
         for device in self.all_appliances.values():
             try:
                 async with asyncio.timeout(_REQUEST_TIMEOUT):
-                    await device.fetch_data()
+                    if not await device.fetch_data():
+                        failed = "fetch_failed"
+            except AccountLockedError:
+                self.refresh.failure("account_locked")
+                raise
             except (
                 ClientError,
                 OSError,
@@ -193,9 +232,12 @@ class _HttpManager(HttpAppliancesManager):
                 TypeError,
                 AttributeError,
             ) as err:
-                _LOGGER.warning(
-                    "Whirlpool device refresh failed (%s)", type(err).__name__
-                )
+                failed = failure_reason(err)
+                _LOGGER.warning("Whirlpool device refresh failed (%s)", failed)
+        if failed:
+            self.refresh.failure(failed)
+        elif self.all_appliances:
+            self.refresh.success()
 
     async def _keepalive(self) -> None:
         """Refresh all devices sequentially using the SDK's single managed task."""
@@ -210,6 +252,7 @@ class _HttpManager(HttpAppliancesManager):
 
     async def stop_event_listener(self) -> None:
         """Allow cleanup when discovery failed before any tasks were started."""
+        self.observed_session.stopping = True
         if self._event_socket is not None or self._keepalive_task is not None:
             await super().stop_event_listener()
 
@@ -221,13 +264,34 @@ class _HttpManager(HttpAppliancesManager):
             attributes = event["attributeMap"]
             if device is None or not attributes or not isinstance(attributes, dict):
                 return
+            timestamp = event["timestamp"]
             values = {
                 key: int(value) if isinstance(value, bool) else value
                 for key, value in attributes.items()
                 if isinstance(value, (str, int, float))
             }
+            if isinstance(device, Aircon):
+                # SDK 2.2 ignores keys omitted from the last full snapshot.
+                # Restore only recognized readings, never write permissions.
+                # The next snapshot replaces these temporary entries.
+                raw = device.get_raw_data()
+                current = raw.get("attributes") if isinstance(raw, dict) else None
+                if isinstance(current, dict):
+                    for key in _AC_NULLABLE.intersection(values):
+                        if not isinstance(current.get(key), dict):
+                            current[key] = {PUSH_ONLY: True}
+                # The SDK stores push values as strings. Clear explicitly null
+                # readings with an invalid code, leaving omitted fields alone.
+                values.update(
+                    {
+                        key: ""
+                        for key in _CLEAR_ON_NULL.intersection(attributes)
+                        if attributes[key] is None
+                    }
+                )
             if values:
-                device.update_attributes(values, event["timestamp"])
+                device.update_attributes(values, timestamp)
+                self.observed_session.last_event_utc = datetime.now(UTC).isoformat()
         except ValueError, KeyError, TypeError, AttributeError:
             _LOGGER.debug("Ignoring malformed Whirlpool event")
 
@@ -277,6 +341,21 @@ class AppliancesManager(SdkAppliancesManager):
             "shared_status": self.shared_appliances_status.value,
             "owned_count": self._http_appliances_manager.owned_count,
             "shared_count": self._http_appliances_manager.shared_count,
+        }
+
+    @property
+    def connection_diagnostics(self) -> dict[str, Any]:
+        """Keep primary authentication, refreshes and push connectivity separate."""
+        http = self._http_appliances_manager
+        task = http._keepalive_task
+        auth = http._auth
+        return {
+            "authentication": auth.diagnostics
+            if isinstance(auth, TrackedAuth)
+            else None,
+            "http_refresh": asdict(http.refresh),
+            "keepalive_running": task is not None and not task.done(),
+            "websocket": http.observed_session.diagnostics,
         }
 
     @property
